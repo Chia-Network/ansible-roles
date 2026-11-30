@@ -9,6 +9,7 @@
         chia_darwin_timelord_app_bundle_src: "{{ refusal_case.facts.chia_darwin_timelord_app_bundle_src | default('') }}"
         chia_darwin_enable_hw_vdf: "{{ refusal_case.facts.chia_darwin_enable_hw_vdf | default(refusal_case.facts.chia_darwin_timelord_implementation == 'chia-blockchain') }}"
         chia_darwin_timelord_app_enabled: "{{ refusal_case.facts.chia_darwin_timelord_app_enabled | default(refusal_case.facts.chia_darwin_timelord_implementation == 'timelord-app') }}"
+        chia_darwin_timelord_app_stop_timeout: "{{ refusal_case.facts.chia_darwin_timelord_app_stop_timeout | default(60) }}"
 
     - name: Include the implementation checks for {{ refusal_case.name }}
       ansible.builtin.include_tasks: ../../chia-blockchain/tasks/darwin-implementation-validate.yml
@@ -21,6 +22,7 @@
       ansible.builtin.assert:
         that:
           - refusal_case.expected in ansible_failed_result.msg | default('')
+          - "'was accepted' not in (ansible_failed_result.msg | default(''))"
         fail_msg: >-
           {{ refusal_case.name }} must fail with a message containing
           {{ refusal_case.expected }}, got:

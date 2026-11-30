@@ -148,6 +148,27 @@
             chia_darwin_enable_hw_vdf: true
           accepted: timelord-app with chia_darwin_enable_hw_vdf was accepted
           expected: supports exactly three combinations
+        - name: a 34 second stop timeout
+          facts:
+            chia_darwin_topology: local-external
+            chia_darwin_timelord_implementation: timelord-app
+            chia_darwin_enable_hw_vdf: false
+            chia_darwin_timelord_app_stop_timeout: 34
+          accepted: a 34 second stop timeout was accepted
+          expected: at least 35 seconds
       loop_control:
         loop_var: refusal_case
         label: "{{ refusal_case.name }}"
+
+    - name: Select a valid local Timelord.app inventory for the stop-timeout floor
+      ansible.builtin.set_fact:
+        chia_darwin_topology: local-external
+        chia_darwin_timelord_implementation: timelord-app
+        chia_darwin_enable_hw_vdf: false
+        chia_darwin_timelord_app_enabled: true
+        chia_darwin_timelord_app_bundle_path: ""
+        chia_darwin_timelord_app_bundle_src: ""
+        chia_darwin_timelord_app_stop_timeout: 35
+
+    - name: Accept the stop timeout at the floor
+      ansible.builtin.include_tasks: ../../chia-blockchain/tasks/darwin-implementation-validate.yml

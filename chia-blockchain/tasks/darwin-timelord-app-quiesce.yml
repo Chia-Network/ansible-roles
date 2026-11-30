@@ -14,4 +14,4 @@
       --app {{ chia_darwin_timelord_app_path | quote }}
       --timeout {{ chia_darwin_timelord_app_stop_timeout | quote }}
   register: chia_darwin_timelord_app_quiesce
-  changed_when: "'changed=true' in chia_darwin_timelord_app_quiesce.stdout"
+  changed_when: "'changed=true' in (chia_darwin_timelord_app_quiesce.stdout | default(''))"
