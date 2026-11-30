@@ -253,38 +253,28 @@
             group: wheel
             mode: "0755"
 
-        - name: Check for the unprivileged fixture account
-          become: true
+        - name: Find the login user for the non-root-owned fixture
           ansible.builtin.command:
-            argv: [getent, passwd, nobody]
-          register: root_owned_nobody
+            argv: [id, -un]
+          register: root_owned_login_user
           changed_when: false
-          failed_when: false
 
-        - name: Check for the unprivileged fixture group
-          become: true
+        - name: Find the login user's primary group for the non-root-owned fixture
           ansible.builtin.command:
-            argv: [getent, group, nogroup]
-          register: root_owned_nogroup
+            argv: [id, -gn]
+          register: root_owned_login_group
           changed_when: false
-          failed_when: false
 
-        - name: Create the unprivileged fixture group when it is missing
-          become: true
-          ansible.builtin.group:
-            name: nogroup
-            system: true
-          when: root_owned_nogroup.rc != 0
-
-        - name: Create the unprivileged fixture account when it is missing
-          become: true
-          ansible.builtin.user:
-            name: nobody
-            group: nogroup
-            system: true
-            create_home: false
-            shell: /usr/sbin/nologin
-          when: root_owned_nobody.rc != 0
+        - name: Require a non-root login user for the non-root-owned fixture
+          ansible.builtin.assert:
+            that:
+              - root_owned_login_user.stdout | trim | length > 0
+              - root_owned_login_user.stdout | trim != 'root'
+              - root_owned_login_group.stdout | trim | length > 0
+            fail_msg: >-
+              The non-root-owned fixture needs a non-root login user and group,
+              got user={{ root_owned_login_user.stdout | trim }} and
+              group={{ root_owned_login_group.stdout | trim }}.
 
         - name: Create a group-writable fixture directory
           become: true
@@ -318,8 +308,8 @@
           ansible.builtin.file:
             path: "{{ root_owned_temp.path }}/non-root-owned"
             state: directory
-            owner: nobody
-            group: nogroup
+            owner: "{{ root_owned_login_user.stdout | trim }}"
+            group: "{{ root_owned_login_group.stdout | trim }}"
             mode: "0755"
 
         - name: Create a dangling symlink fixture
