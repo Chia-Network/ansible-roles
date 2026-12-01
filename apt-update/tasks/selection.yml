@@ -18,4 +18,4 @@
     (apt_update_selection_result.msg | default('')))
   failed_when:
     - apt_update_selection_result.failed
-    - "\"Failed to find package\" not in (apt_update_selection_result.msg | default(''))"
+    - '"Failed to find package" not in (apt_update_selection_result.msg | default(''''))'

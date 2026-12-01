@@ -61,7 +61,7 @@
       vars:
         apt_update_failed_errors: |-
           {% for result in (ansible_failed_result.results | default([ansible_failed_result]))
-             | selectattr('failed', 'defined') | selectattr('failed') %}
+            | selectattr('failed', 'defined') | selectattr('failed') %}
           {% if result.item is defined %}{{ result.item }}: {% endif %}{{ result.msg | default('unknown error') }}
           {% endfor %}
 
