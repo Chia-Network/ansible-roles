@@ -1,44 +1,75 @@
 ---
-# Some packages being updated via automation cause issues, hold these back
-- name: Hold packages
-  become: true
-  ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
-    selection: hold
-  with_items: "{{ apt_update_hold_items }}"
-  register: apt_action
-  retries: 100
-  until: apt_action is success or ('locked by another process' not in apt_action.msg)
-  # This PR https://github.com/ansible/ansible/pull/81406
-  # Made this step fail if a package was unknown. We have a list of packages that may not necessarily be on all hosts
-  # and we want this to not fail just because a package doesn't exist for a particular host
-  failed_when:
-    - apt_action.failed
-    - '"Failed to find package" not in apt_action.msg'
+- name: Check whether a reboot is pending
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: apt_update_reboot_required
 
-- name: Ensure apt packages are all up to date
-  become: true
-  ansible.builtin.apt:
-    name: "*"
-    update_cache: true
-    cache_valid_time: 300
-    state: latest
-  register: apt_action
-  retries: 100
-  until: apt_action is success or ('Failed to lock apt for exclusive operation' not in apt_action.msg and '/var/lib/dpkg/lock' not in apt_action.msg)
+- name: Report a pending reboot
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} has a pending reboot. This does not block the
+      upgrade, but the new kernel and libraries are not in use until it
+      reboots.
+  when: apt_update_reboot_required.stat.exists
 
-- name: Unhold packages
+- name: Fail on a pending reboot when requested
+  ansible.builtin.fail:
+    msg: "{{ inventory_hostname }} has /var/run/reboot-required; reboot before upgrading."
+  when:
+    - apt_update_fail_on_reboot_required | bool
+    - apt_update_reboot_required.stat.exists
+
+- name: Upgrade packages, holding back the configured ones
   become: true
-  ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
-    selection: install
-  with_items: "{{ apt_update_hold_items }}"
-  register: apt_action
-  retries: 100
-  until: apt_action is success or ('locked by another process' not in apt_action.msg)
-  # This PR https://github.com/ansible/ansible/pull/81406
-  # Made this step fail if a package was unknown. We have a list of packages that may not necessarily be on all hosts
-  # and we want this to not fail just because a package doesn't exist for a particular host
-  failed_when:
-    - apt_action.failed
-    - '"Failed to find package" not in apt_action.msg'
+  block:
+    # Some packages being updated via automation cause issues, hold these back
+    - name: Hold packages
+      ansible.builtin.import_tasks: selection.yml
+      vars:
+        apt_update_selection: hold
+
+    - name: Ensure apt packages are all up to date
+      ansible.builtin.apt:
+        name: "*"
+        update_cache: true
+        cache_valid_time: 300
+        state: latest
+        lock_timeout: "{{ apt_update_lock_wait }}"
+      timeout: "{{ apt_update_attempt_timeout }}"
+
+  rescue:
+    # Collect who is holding apt/dpkg (read-only) so the failure says why.
+    - name: Collect apt and dpkg state
+      ansible.builtin.script:
+        cmd: "apt-lock-diagnostics.sh {{ apt_update_lock_files | map('quote') | join(' ') }}"
+      args:
+        executable: /bin/bash
+      register: apt_update_diag
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    - name: Fail with the reason
+      ansible.builtin.fail:
+        msg: |-
+          apt upgrade failed on {{ inventory_hostname }}
+          failed task: {{ ansible_failed_task.name | default('unknown task') }}
+          errors:
+          {{ apt_update_failed_errors | trim }}
+          diagnostics:
+          {{ apt_update_diag.stdout | default('') }}
+      vars:
+        apt_update_failed_errors: |-
+          {% for result in (ansible_failed_result.results | default([ansible_failed_result]))
+             | selectattr('failed', 'defined') | selectattr('failed') %}
+          {% if result.item is defined %}{{ result.item }}: {% endif %}{{ result.msg | default('unknown error') }}
+          {% endfor %}
+
+  always:
+    # Runs after success or failure so a failed upgrade does not leave the
+    # hold in place. It does not run if the controller is cancelled; the next
+    # run re-applies and then releases the hold.
+    - name: Unhold packages
+      ansible.builtin.import_tasks: selection.yml
+      vars:
+        apt_update_selection: install
