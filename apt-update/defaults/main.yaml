@@ -1,3 +1,25 @@
 ---
 apt_update_hold_items:
   - tailscale
+
+# apt_update_lock_wait: seconds that hold/unhold and the upgrade wait for a
+# busy apt/dpkg lock. This is not the apt-daily wait, which is in the
+# unattended-upgrades role.
+apt_update_lock_wait: 120
+
+# Seconds between hold/unhold retries; 0 is treated as 1.
+apt_update_poll_delay: 10
+
+# Seconds the upgrade task may run, including package work (a controller-side
+# timeout).
+apt_update_attempt_timeout: 1800
+
+# Lock files inspected when the upgrade cannot get the lock.
+apt_update_lock_files:
+  - /var/lib/dpkg/lock-frontend
+  - /var/lib/dpkg/lock
+  - /var/lib/apt/lists/lock
+  - /var/cache/apt/archives/lock
+
+# A pending reboot is reported; the role fails on it only when this is true.
+apt_update_fail_on_reboot_required: false

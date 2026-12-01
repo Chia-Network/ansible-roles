@@ -1,0 +1,21 @@
+---
+# This PR https://github.com/ansible/ansible/pull/81406
+# Made this step fail if a package was unknown. We have a list of packages
+# that may not necessarily be on all hosts and we want this to not fail just
+# because a package doesn't exist for a particular host. dpkg_selections does
+# not wait for the lock, so retry each item while the lock is held.
+- name: Set package selections to {{ apt_update_selection }}
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: "{{ apt_update_selection }}"
+  loop: "{{ apt_update_hold_items }}"
+  register: apt_update_selection_result
+  retries: "{{ (apt_update_lock_wait | int) // ([apt_update_poll_delay | int, 1] | max) }}"
+  delay: "{{ [apt_update_poll_delay | int, 1] | max }}"
+  until: >-
+    apt_update_selection_result is success or
+    ('locked by another process' not in
+    (apt_update_selection_result.msg | default('')))
+  failed_when:
+    - apt_update_selection_result.failed
+    - '"Failed to find package" not in (apt_update_selection_result.msg | default(''''))'

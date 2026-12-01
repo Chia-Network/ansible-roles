@@ -1,0 +1,6 @@
+---
+# Seconds to wait for apt-daily and apt-daily-upgrade; after this bound the
+# role carries on and only the waiting client is stopped.
+# timeout uses -k 10 so a client that ignores TERM is still stopped; exit 124
+# or 137 means the bound ran out.
+unattended_upgrades_wait_timeout: 300

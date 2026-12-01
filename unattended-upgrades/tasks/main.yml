@@ -1,4 +1,15 @@
 ---
 - name: Wait for any possibly running unattended upgrade to finish
-  become: yes
-  raw: systemd-run --property="After=apt-daily.service apt-daily-upgrade.service" --wait /bin/true
+  become: true
+  ansible.builtin.raw: timeout -k 10 {{ unattended_upgrades_wait_timeout }} systemd-run --property="After=apt-daily.service apt-daily-upgrade.service" --wait /bin/true
+  register: unattended_upgrades_wait
+  failed_when: unattended_upgrades_wait.rc not in [0, 124, 137]
+  changed_when: false
+
+- name: Report unattended-upgrades still running after waiting
+  ansible.builtin.debug:
+    msg: >-
+      The wait ran out after {{ unattended_upgrades_wait_timeout }} s
+      (rc {{ unattended_upgrades_wait.rc }}); carrying on. Only the waiting
+      client was stopped.
+  when: unattended_upgrades_wait.rc in [124, 137]
