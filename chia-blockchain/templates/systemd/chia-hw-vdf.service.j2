@@ -1,9 +1,21 @@
 [Unit]
 Description=Chia HW VDF Service for {{ user }}
 PartOf={{ chia_service_base }}.target
+PartOf={{ chia_service_base }}-timelord.service
+After={{ chia_service_base }}-timelord.service
+# Rate limiting is off so a long timelord outage cannot leave the unit
+# permanently failed.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+Restart=on-failure
+# Restart delay grows from 30 s to 5 min (RestartSteps/RestartMaxDelaySec)
+# so a long outage does not write a core dump every 30 s. systemd older
+# than 254 ignores those two keys.
+RestartSec=30
+RestartSteps=4
+RestartMaxDelaySec=300
 ExecStart=/usr/bin/hw_vdf_client --vdf-threads {{ chia_hw_vdf_vdf_threads }} --proof-threads {{ chia_hw_vdf_proof_threads }} --freq {{ chia_hw_vdf_freq }}{{ ' --auto-freq-period ' + chia_hw_vdf_auto_freq_period|string if chia_hw_vdf_auto_freq_period > 0 else '' }}{{ ' --max-freq ' + chia_hw_vdf_max_freq|string if chia_hw_vdf_max_freq > 0 else '' }} --vdfs-mask {{ chia_hw_vdf_mask }} --ip {{ timelord_launcher_host }} {{ chia_timelord_launcher_port }} {{ chia_hw_num_vdfs }}
 User={{ user }}
 Group={{ group }}

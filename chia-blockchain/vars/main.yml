@@ -1,4 +1,12 @@
 ---
+# Role-owned derived value: chia_enabled_services plus hw-vdf when chia_enable_hw_vdf is set.
+# The order of chia_enabled_services is kept on purpose so the rendered target does not change between plays.
+chia_systemd_services: "{{ chia_enabled_services + (['hw-vdf'] if chia_enable_hw_vdf | bool and 'hw-vdf' not in chia_enabled_services else []) }}"
+# Role-owned derived value: services that are installed but must be stopped and disabled;
+# daemon is excluded because it is a dependency of the others and is never listed in the enabled services.
+# The order of chia_all_services is kept on purpose so the list does not change between plays.
+chia_disabled_services: "{{ chia_all_services | reject('in', chia_systemd_services + ['daemon']) | list }}"
+
 # Role-owned ASIC board slots. IDs and names are fixed. The board tasks build
 # the label and wrapper paths from the current prefix and bin directory once.
 chia_darwin_hw_vdf_slot_specs:

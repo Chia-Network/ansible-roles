@@ -1,7 +1,7 @@
 [Unit]
 Description=Chia
 Wants={{ chia_service_base }}-daemon.service
-{% for service in chia_enabled_services %}
+{% for service in chia_systemd_services %}
 Wants={{ chia_service_base }}-{{ service }}.service
 {% endfor %}
 

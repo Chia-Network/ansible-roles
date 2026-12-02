@@ -93,9 +93,12 @@ render_script() {
 	SCRIPT="$BATS_TEST_TMPDIR/monit-chia-restart.sh"
 	local enabled='["full-node","timelord"]'
 	[ -n "${ENABLED_SERVICES:-}" ] && enabled=$ENABLED_SERVICES
+	local hw_vdf=${HW_VDF:-false}
 	ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
 		ansible localhost -c local -m template \
 		-a "src=${REPO_ROOT}/chia-blockchain/templates/monit-chia-restart.sh.j2 dest=${SCRIPT}" \
+		-e "@${REPO_ROOT}/chia-blockchain/defaults/main.yml" \
+		-e "@${REPO_ROOT}/chia-blockchain/vars/main.yml" \
 		-e "chia_service_base=chia" \
 		-e "chia_monit_restart_min_seconds=600" \
 		-e "chia_monit_restart_max_seconds=3600" \
@@ -106,6 +109,7 @@ render_script() {
 		-e "full_node_port=8444" \
 		-e "chia_timelord_port=8446" \
 		-e "{\"chia_enabled_services\": ${enabled}}" \
+		-e "{\"chia_enable_hw_vdf\": ${hw_vdf}}" \
 		-e '{"chia_all_services":["daemon","full-node","timelord"]}' \
 		-e "{\"chia_monit_alert_on_restart\": ${ALERT:-false}}" >/dev/null
 	sed -i \
@@ -306,6 +310,16 @@ require_non_root() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"skip hw"* ]]
 	[ ! -s "$HW_LOG" ]
+}
+
+@test "managed units include hw-vdf only when enabled" {
+	export ENABLED_SERVICES='["full-node"]'
+	export HW_VDF=true
+	render_script
+	grep -q '^[[:space:]]*"${SERVICE_BASE}-hw-vdf.service"$' "$SCRIPT"
+	unset HW_VDF
+	render_script
+	! grep -q '^[[:space:]]*"${SERVICE_BASE}-hw-vdf.service"$' "$SCRIPT"
 }
 
 @test "missing state directory exits cleanly and notifies" {
