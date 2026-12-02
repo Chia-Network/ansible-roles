@@ -298,7 +298,6 @@ chia_monit_restart_backoff: false
 # script during the play, but monit is only reloaded by the restart-monit handler
 # at the end, so a restart in that window fails and monit retries next cycle.
 chia_monit_restart_script: "/etc/monit/monit-chia-restart-{{ chia_service_base }}.sh"
-chia_monit_restart_state_dir: "/var/lib/chia-monit/{{ chia_service_base }}"
 chia_monit_restart_min_seconds: 600
 chia_monit_restart_backoff_factor: 2
 # Seconds to wait after a restart for the units to be active and listening before alerting.

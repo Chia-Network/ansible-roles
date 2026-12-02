@@ -6,6 +6,10 @@ chia_systemd_services: "{{ chia_enabled_services + (['hw-vdf'] if chia_enable_hw
 # daemon is excluded because it is a dependency of the others and is never listed in the enabled services.
 # The order of chia_all_services is kept on purpose so the list does not change between plays.
 chia_disabled_services: "{{ chia_all_services | reject('in', chia_systemd_services + ['daemon']) | list }}"
+# Role-owned so inventory cannot point it at a path the stock monit.service
+# sandbox leaves read-only; a purge of the monit package may remove it, which
+# only resets the backoff counters.
+chia_monit_restart_state_dir: "/var/lib/monit/chia-monit/{{ chia_service_base }}"
 
 # Role-owned ASIC board slots. IDs and names are fixed. The board tasks build
 # the label and wrapper paths from the current prefix and bin directory once.

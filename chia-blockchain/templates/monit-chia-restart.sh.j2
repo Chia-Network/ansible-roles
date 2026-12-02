@@ -227,14 +227,14 @@ kill_strays() {
 	for pid in "${pids[@]}"; do
 		if is_stray "$pid"; then
 			log "sending SIGTERM to stray pid ${pid}"
-			"$KILL" -s TERM "$pid" 2>/dev/null || true
+			"$KILL" -s TERM "$pid" 2>/dev/null || log "kill -TERM of stray pid ${pid} failed with ${?}"
 		fi
 	done
 	sleep 3
 	for pid in "${pids[@]}"; do
 		if is_stray "$pid"; then
 			log "sending SIGKILL to stray pid ${pid}"
-			"$KILL" -s KILL "$pid" 2>/dev/null || true
+			"$KILL" -s KILL "$pid" 2>/dev/null || log "kill -KILL of stray pid ${pid} failed with ${?}"
 		fi
 	done
 }
