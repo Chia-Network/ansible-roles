@@ -597,20 +597,20 @@ chia_darwin_periodic_connect_interval_seconds: 300
 # updates the node section through the app's own local-node/import-node commands
 # and leaves hardware state alone.
 #
-# Release: https://github.com/Chia-Network/timelord-app/releases/tag/v1.0.5
+# Release: https://github.com/Chia-Network/timelord-app/releases/tag/v1.0.6
 # The DMG is arm64, requires macOS 14 or later, and is signed and notarized.
 # The upstream repository is public, so the release URL below needs no token.
 # install-service.sh reads the network from `timelord-service
 # launchd-values`, so a credentialed connections.profiles config works.
-chia_darwin_timelord_app_version: "1.0.5"
-chia_darwin_timelord_app_sha256: "acb5d95522e8fba1562934db2e874e0410ddafccceac8fe99dd079f513100706"
+chia_darwin_timelord_app_version: "1.0.6"
+chia_darwin_timelord_app_sha256: "0a9d0464f1cbeb7c8edcbcbf6759bfe98142bf804f992d9df14ff540dd3317b0"
 chia_darwin_timelord_app_dmg_name: "Timelord-{{ chia_darwin_timelord_app_version }}-macos-arm64.dmg"
 chia_darwin_timelord_app_dmg_url: >-
   https://github.com/Chia-Network/timelord-app/releases/download/v{{ chia_darwin_timelord_app_version }}/{{ chia_darwin_timelord_app_dmg_name }}
 # A private mirror of the release needs the API endpoint with Accept:
 # application/octet-stream and a token. Update the asset ID with the version
 # and checksum.
-chia_darwin_timelord_app_asset_id: "798761059"
+chia_darwin_timelord_app_asset_id: "828799817"
 chia_darwin_timelord_app_api_url: >-
   https://api.github.com/repos/Chia-Network/timelord-app/releases/assets/{{ chia_darwin_timelord_app_asset_id }}
 chia_darwin_timelord_app_dmg: "{{ chia_darwin_companion_download_dir }}/timelord-app-{{ chia_darwin_timelord_app_version }}/{{ chia_darwin_timelord_app_dmg_name }}"
