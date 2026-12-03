@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load task-helpers
+
 setup() {
 	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
 	BIN="$BATS_TEST_TMPDIR/bin"
@@ -93,35 +95,63 @@ render_script() {
 	SCRIPT="$BATS_TEST_TMPDIR/monit-chia-restart.sh"
 	local enabled='["full-node","timelord"]'
 	[ -n "${ENABLED_SERVICES:-}" ] && enabled=$ENABLED_SERVICES
-	ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
-		ansible localhost -c local -m template \
-		-a "src=${REPO_ROOT}/chia-blockchain/templates/monit-chia-restart.sh.j2 dest=${SCRIPT}" \
-		-e "chia_service_base=chia" \
-		-e "chia_monit_restart_min_seconds=600" \
-		-e "chia_monit_restart_max_seconds=3600" \
-		-e "chia_monit_restart_backoff_factor=2" \
-		-e "chia_monit_restart_verify_seconds=90" \
-		-e "chia_monit_restart_state_dir=${STATE_DIR}" \
-		-e "user=chia-test" \
-		-e "full_node_port=8444" \
-		-e "chia_timelord_port=8446" \
-		-e "{\"chia_enabled_services\": ${enabled}}" \
-		-e '{"chia_all_services":["daemon","full-node","timelord"]}' \
-		-e "{\"chia_monit_alert_on_restart\": ${ALERT:-false}}" >/dev/null
-	sed -i \
-		-e "s|^SYSTEMCTL=.*|SYSTEMCTL=\"${BIN}/systemctl\"|" \
-		-e "s|^KILL=.*|KILL=\"${BIN}/kill\"|" \
-		-e "s|^PROC=.*|PROC=\"${BATS_TEST_TMPDIR}/proc\"|" \
-		-e "s|^NOTIFY=.*|NOTIFY=\"${BIN}/notify\"|" \
-		-e "s|^HW_RESTART=.*|HW_RESTART=\"${BIN}/hw-restart\"|" \
-		-e "s|^STATE_DIR=.*|STATE_DIR=\"${STATE_DIR}\"|" \
-		"$SCRIPT"
+	local hw_vdf=${HW_VDF:-false}
+	local -a args=(
+		localhost -c local -m template
+		-a "src=${REPO_ROOT}/chia-blockchain/templates/monit-chia-restart.sh.j2 dest=${SCRIPT}"
+	)
+	local -a sed_args=(
+		-e "s|^SYSTEMCTL=.*|SYSTEMCTL=\"${BIN}/systemctl\"|"
+		-e "s|^KILL=.*|KILL=\"${BIN}/kill\"|"
+		-e "s|^PROC=.*|PROC=\"${BATS_TEST_TMPDIR}/proc\"|"
+		-e "s|^NOTIFY=.*|NOTIFY=\"${BIN}/notify\"|"
+		-e "s|^HW_RESTART=.*|HW_RESTART=\"${BIN}/hw-restart\"|"
+	)
+	if [ "${STATE_DIR_OVERRIDE:-}" = default ]; then
+		:
+	elif [ -n "${STATE_DIR_OVERRIDE:-}" ]; then
+		args+=(-e "chia_monit_restart_state_dir=${STATE_DIR_OVERRIDE}")
+	else
+		args+=(-e "chia_monit_restart_state_dir=${STATE_DIR}")
+		sed_args+=(-e "s|^STATE_DIR=.*|STATE_DIR=\"${STATE_DIR}\"|")
+	fi
+	args+=(
+		-e "chia_service_base=chia"
+		-e "chia_monit_restart_min_seconds=600"
+		-e "chia_monit_restart_max_seconds=3600"
+		-e "chia_monit_restart_backoff_factor=2"
+		-e "chia_monit_restart_verify_seconds=90"
+		-e "user=chia-test"
+		-e "full_node_port=8444"
+		-e "chia_timelord_port=8446"
+		-e "{\"chia_enabled_services\": ${enabled}}"
+		-e "{\"chia_enable_hw_vdf\": ${hw_vdf}}"
+		-e '{"chia_all_services":["daemon","full-node","timelord"]}'
+		-e "{\"chia_monit_alert_on_restart\": ${ALERT:-false}}"
+	)
+	role_ansible ansible "${args[@]}" >/dev/null
+	sed -i "${sed_args[@]}" "$SCRIPT"
 	mkdir -p "$BATS_TEST_TMPDIR/proc"
 	cat >"$BIN/kill" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${BATS_TEST_TMPDIR}/kill.log"
+[ "${FAKE_KILL_FAIL:-}" = 1 ] && exit 1
 EOF
 	chmod +x "$SCRIPT" "$BIN/kill"
+}
+
+run_in_monit_sandbox() {
+	local script=$1
+	bwrap --ro-bind / / --dev /dev --proc /proc \
+		--tmpfs /run --tmpfs /var/log \
+		--tmpfs /var/lib \
+		--dir /var/lib/monit/chia-monit/chia \
+		--dir /var/lib/chia-monit/chia \
+		--remount-ro /var/lib \
+		--tmpfs /var/lib/monit \
+		--dir /var/lib/monit/chia-monit/chia \
+		--bind "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" \
+		-- "$script" hw-vdf
 }
 
 write_state() {
@@ -269,8 +299,7 @@ require_non_root() {
 	wait "$lock_pid" 2>/dev/null || true
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"holds"* ]]
-	! grep -q '^start chia.target$' "$SYSTEMCTL_LOG"
-	! grep -q '^stop chia.target$' "$SYSTEMCTL_LOG"
+	! grep -qE "^(start|stop) chia.target$" "$SYSTEMCTL_LOG"
 }
 
 @test "state with duplicate and missing keys is repaired" {
@@ -306,6 +335,16 @@ require_non_root() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"skip hw"* ]]
 	[ ! -s "$HW_LOG" ]
+}
+
+@test "managed units include hw-vdf only when enabled" {
+	export ENABLED_SERVICES='["full-node"]'
+	export HW_VDF=true
+	render_script
+	grep -q '^[[:space:]]*"${SERVICE_BASE}-hw-vdf.service"$' "$SCRIPT"
+	unset HW_VDF
+	render_script
+	! grep -q '^[[:space:]]*"${SERVICE_BASE}-hw-vdf.service"$' "$SCRIPT"
 }
 
 @test "missing state directory exits cleanly and notifies" {
@@ -412,6 +451,39 @@ start chia.target" ]
 	[ "$status" -eq 0 ]
 	[ -s "$NOTIFY_LOG" ]
 	grep -q 'chia-full-node.service' "$NOTIFY_LOG"
+}
+
+@test "default state dir stays under the monit writable paths" {
+	STATE_DIR_OVERRIDE=default render_script
+	local state_dir
+	state_dir=$(sed -n 's/^STATE_DIR="\(.*\)"$/\1/p' "$SCRIPT")
+	[ -n "$state_dir" ]
+	[[ "$state_dir" == /var/lib/monit/* ]]
+	[[ "$state_dir" != /var/lib/chia-monit* ]]
+}
+
+@test "restart wrapper can lock its default state dir under the monit sandbox" {
+	command -v bwrap >/dev/null 2>&1 || skip "bwrap not found on PATH"
+	bwrap --ro-bind / / true 2>/dev/null || skip "bwrap cannot bind root here"
+
+	STATE_DIR_OVERRIDE=default render_script
+	run run_in_monit_sandbox "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"cannot open"* ]]
+
+	STATE_DIR_OVERRIDE=/var/lib/chia-monit/chia render_script
+	run run_in_monit_sandbox "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"cannot open"* ]]
+}
+
+@test "a failing stray kill is logged" {
+	require_non_root
+	export FAKE_KILL_FAIL=1
+	make_proc 9010 chia_full_node '0::/user.slice/user-1000.slice/session-3.scope'
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"kill -TERM of stray pid 9010 failed"* ]]
 }
 
 @test "unknown command exits 2" {

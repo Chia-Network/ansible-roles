@@ -230,9 +230,7 @@
     daemon_reload: true
     enabled: "false"
     state: "stopped"
-  # get the difference of 2 lists (items in chia_all_services that don’t exist in chia_enabled_services)
-  # also specifically excludes daemon, since that will never be listed in enabled_services, but is in all_services, but it shouldn't be touched by this step
-  with_items: '{{ chia_all_services | difference(chia_enabled_services) | difference(["daemon"]) }}'
+  with_items: "{{ chia_disabled_services }}"
   register: systemd_action
   retries: 10
   until: systemd_action is success
@@ -285,54 +283,50 @@
   when: add_monit_config
   notify: restart-monit
 
-- name: Validate monit restart backoff settings
-  ansible.builtin.assert:
-    that:
-      - chia_monit_restart_min_seconds | string is match('^[0-9]+$')
-      - chia_monit_restart_max_seconds | string is match('^[0-9]+$')
-      - chia_monit_restart_backoff_factor | string is match('^[0-9]+$')
-      - chia_monit_restart_verify_seconds | string is match('^[0-9]+$')
-      - chia_monit_restart_min_seconds | int >= 1
-      - chia_monit_restart_max_seconds | int >= 1
-      - chia_monit_restart_backoff_factor | int >= 2
-      - chia_monit_restart_backoff_factor | int <= 8
-      - chia_monit_restart_verify_seconds | int >= 10
-      - chia_monit_restart_verify_seconds | int <= 200
-      - chia_monit_restart_max_seconds | int >= chia_monit_restart_min_seconds | int
-      - chia_monit_restart_max_seconds | int <= 604800
-    fail_msg: >-
-      chia_monit_restart_min_seconds, chia_monit_restart_max_seconds and
-      chia_monit_restart_backoff_factor must be integers: min and max >= 1,
-      factor between 2 and 8, verify between 10 and 200, max >= min and max
-      <= 604800.
-    quiet: true
+- name: Manage monit restart backoff wrapper
   when:
-    - chia_monit_restart_backoff | bool
     - add_monit_config or chia_add_hw_vdf_monit_config
+    - chia_monit_restart_backoff | bool
+  block:
+    - name: Validate monit restart backoff settings
+      ansible.builtin.assert:
+        that:
+          - chia_monit_restart_min_seconds | string is match('^[0-9]+$')
+          - chia_monit_restart_max_seconds | string is match('^[0-9]+$')
+          - chia_monit_restart_backoff_factor | string is match('^[0-9]+$')
+          - chia_monit_restart_verify_seconds | string is match('^[0-9]+$')
+          - chia_monit_restart_min_seconds | int >= 1
+          - chia_monit_restart_max_seconds | int >= 1
+          - chia_monit_restart_backoff_factor | int >= 2
+          - chia_monit_restart_backoff_factor | int <= 8
+          - chia_monit_restart_verify_seconds | int >= 10
+          - chia_monit_restart_verify_seconds | int <= 200
+          - chia_monit_restart_max_seconds | int >= chia_monit_restart_min_seconds | int
+          - chia_monit_restart_max_seconds | int <= 604800
+        fail_msg: >-
+          chia_monit_restart_min_seconds, chia_monit_restart_max_seconds and
+          chia_monit_restart_backoff_factor must be integers: min and max >= 1,
+          factor between 2 and 8, verify between 10 and 200, max >= min and max
+          <= 604800.
+        quiet: true
 
-- name: Ensure chia monit restart state directory exists
-  become: true
-  ansible.builtin.file:
-    path: "{{ chia_monit_restart_state_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0750"
-  when:
-    - add_monit_config or chia_add_hw_vdf_monit_config
-    - chia_monit_restart_backoff | bool
+    - name: Ensure chia monit restart state directory exists
+      become: true
+      ansible.builtin.file:
+        path: "{{ chia_monit_restart_state_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
 
-- name: Add monit restart backoff wrapper
-  become: true
-  ansible.builtin.template:
-    src: monit-chia-restart.sh.j2
-    dest: "{{ chia_monit_restart_script }}"
-    owner: root
-    group: root
-    mode: "0750"
-  when:
-    - add_monit_config or chia_add_hw_vdf_monit_config
-    - chia_monit_restart_backoff | bool
+    - name: Add monit restart backoff wrapper
+      become: true
+      ansible.builtin.template:
+        src: monit-chia-restart.sh.j2
+        dest: "{{ chia_monit_restart_script }}"
+        owner: root
+        group: root
+        mode: "0750"
 
 - name: Remove monit restart backoff wrapper when disabled
   become: true
@@ -347,6 +341,14 @@
     path: "{{ chia_monit_restart_state_dir }}"
     state: absent
   when: not (chia_monit_restart_backoff | bool)
+
+# This was the previous default; old state is not migrated because it only
+# holds restart backoff counters.
+- name: Remove legacy chia monit restart state directory
+  become: true
+  ansible.builtin.file:
+    path: "/var/lib/chia-monit/{{ chia_service_base }}"
+    state: absent
 
 - name: Remove obsolete monit log-level scripts
   become: true
