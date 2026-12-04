@@ -1,14 +1,26 @@
 - name: HW VDF Repository
   become: true
   ansible.builtin.apt_repository:
-    repo: deb [arch={{ chia_repo_arch }} signed-by=/usr/share/keyrings/chia.gpg] https://repo.chia.net/chiavdf-hw/debian/ stable main
+    repo: deb [arch={{ chia_repo_arch }} signed-by=/usr/share/keyrings/chia.gpg] https://repo.chia.net/{{ chia_hw_vdf_package }}/debian/ stable main
     update_cache: true
+
+# chiavdf installs the same files as chiavdf-hw, so remove chiavdf-hw before switching.
+- name: Remove the old chiavdf-hw package
+  become: true
+  ansible.builtin.apt:
+    name: chiavdf-hw
+    state: absent
+  when: chia_hw_vdf_package != 'chiavdf-hw'
+  register: hwvdf_remove
+  notify: restart-chia
+  retries: 100
+  until: hwvdf_remove is success or ('Failed to lock apt for exclusive operation' not in hwvdf_remove.msg and '/var/lib/dpkg/lock' not in hwvdf_remove.msg)
 
 - name: Install HW VDF Client
   become: true
   ansible.builtin.apt:
     name:
-      - "chiavdf-hw{{ (chia_hw_vdf_version == 'latest') | ternary('', '=' + chia_hw_vdf_version) }}"
+      - "{{ chia_hw_vdf_package }}{{ (chia_hw_vdf_version == 'latest') | ternary('', '=' + chia_hw_vdf_version) }}"
     update_cache: true
     cache_valid_time: 300
     state: "{{ (chia_hw_vdf_version == 'latest') | ternary('latest', 'present') }}"

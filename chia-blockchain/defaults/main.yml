@@ -235,6 +235,9 @@ send_uncompact_interval: 0
 # HW VDF Config
 chia_enable_hw_vdf: false
 chia_hw_vdf_version: latest
+# apt package that ships hw_vdf_client. Through 1.1.14 it was "chiavdf-hw"; from 1.2.0
+# chiavdf publishes it as "chiavdf". Each name has its own repo at repo.chia.net/<name>/debian.
+chia_hw_vdf_package: chiavdf-hw
 chia_hw_vdf_vdf_threads: 16
 chia_hw_vdf_proof_threads: 14
 chia_hw_vdf_freq: 1100
