@@ -4,6 +4,13 @@
     repo: deb [arch={{ chia_repo_arch }} signed-by=/usr/share/keyrings/chia.gpg] https://repo.chia.net/{{ chia_hw_vdf_package }}/debian/ stable main
     update_cache: true
 
+- name: Remove the old chiavdf-hw repository
+  become: true
+  ansible.builtin.apt_repository:
+    repo: deb [arch={{ chia_repo_arch }} signed-by=/usr/share/keyrings/chia.gpg] https://repo.chia.net/chiavdf-hw/debian/ stable main
+    state: absent
+  when: chia_hw_vdf_package != 'chiavdf-hw'
+
 # chiavdf installs the same files as chiavdf-hw, so remove chiavdf-hw before switching.
 - name: Remove the old chiavdf-hw package
   become: true
