@@ -1,4 +1,25 @@
 ---
+# Vector's apt repo switched to a new signing key on 2026-12-08, so apt update
+# fails on hosts that still have it (NO_PUBKEY 3C9F4A9B1ACBAD72). Vector was
+# replaced by promtail/alloy in 2024 but its apt source was never removed, so
+# drop any leftover source before updating.
+- name: Find leftover Vector apt sources
+  ansible.builtin.find:
+    paths: /etc/apt/sources.list.d
+    patterns: "*.list,*.sources"
+    # find matches contains from the start of each line
+    contains: ".*apt\\.vector\\.dev"
+  register: apt_update_vector_sources
+
+- name: Remove leftover Vector apt sources
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ apt_update_vector_sources.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
 - name: Check whether a reboot is pending
   ansible.builtin.stat:
     path: /var/run/reboot-required
