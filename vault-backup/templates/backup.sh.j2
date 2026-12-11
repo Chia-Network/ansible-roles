@@ -24,22 +24,45 @@ touch $LOCK_FILE
 
 echo "Starting vault backup"
 
-# snapshot if leader
-if [ "$(vault operator raft list-peers --format=json | jq --raw-output '.data.config.servers[] | select(.leader==true) | .node_id')" = "$(hostname)" ]; then
+# Keep the periodic backup token alive. Without this it expires after its
+# period and every later run fails.
+if ! vault token renew >/dev/null; then
+	echo "ERROR: vault token renew failed (token expired or revoked?)"
+	exit 1
+fi
+
+# snapshot if leader. A failed query must not look like "not leader".
+if ! PEERS=$(vault operator raft list-peers -format=json); then
+	echo "ERROR: could not list raft peers"
+	exit 1
+fi
+LEADER=$(echo "$PEERS" | jq --raw-output '.data.config.servers[] | select(.leader==true) | .node_id')
+if [ -z "$LEADER" ]; then
+	echo "ERROR: no raft leader found"
+	exit 1
+fi
+if [ "$LEADER" = "$(hostname)" ]; then
 	echo "We are leader, continuing..."
 else
-	echo "not leader, skipping raft snapshot."
+	echo "not leader ($LEADER is), skipping raft snapshot."
 	exit 0
 fi
 
 n=0
 until [ "$n" -ge 5 ]; do
-	vault operator raft snapshot save $BACKUP_FILE && break
+	vault operator raft snapshot save "$BACKUP_FILE" && break
 	n=$((n + 1))
 	echo "Backup failed, retrying"
 done
+if [ "$n" -ge 5 ]; then
+	echo "ERROR: raft snapshot failed after 5 attempts"
+	exit 1
+fi
 
 echo "Starting upload to s3..."
-aws s3 cp "$BACKUP_FILE" "s3://{{ vault_backup_bucket }}/$BACKUP_FILENAME"
+if ! aws s3 cp "$BACKUP_FILE" "s3://{{ vault_backup_bucket }}/$BACKUP_FILENAME"; then
+	echo "ERROR: upload to s3 failed"
+	exit 1
+fi
 
 echo "Backup Complete!"
