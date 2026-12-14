@@ -35,9 +35,12 @@ snapshot() {
 	timeout "${STEP_TIMEOUT}" nice -n 19 sqlite3 -cmd ".timeout 60000" "${src}" "VACUUM INTO '${dest}'"
 }
 
-# Lock on this script itself (opened read-only): no lock file is created, so a run
-# as another user (e.g. root testing by hand) can't leave a lock the cron user can't open.
-exec 9<"$0"
+# Skip the run if the previous one is still going. The lock file lives in the user's
+# home (not in /tmp, and not this script, which Ansible replaces with a new file) and is
+# opened read-only, so one left by a root run doesn't block the cron user.
+LOCK_FILE="/home/{{ user }}/.cadt-backups-{{ cadt_port }}.lock"
+[[ -e "${LOCK_FILE}" ]] || : >"${LOCK_FILE}"
+exec 9<"${LOCK_FILE}"
 if ! flock -n 9; then
 	log "Previous backup is still running, skipping this run"
 	exit 1
