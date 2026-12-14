@@ -35,7 +35,9 @@ snapshot() {
 	timeout "${STEP_TIMEOUT}" nice -n 19 sqlite3 -cmd ".timeout 60000" "${src}" "VACUUM INTO '${dest}'"
 }
 
-exec 9>"/tmp/cadt-backups-{{ cadt_port }}.lock"
+# Lock on this script itself (opened read-only): no lock file is created, so a run
+# as another user (e.g. root testing by hand) can't leave a lock the cron user can't open.
+exec 9<"$0"
 if ! flock -n 9; then
 	log "Previous backup is still running, skipping this run"
 	exit 1
