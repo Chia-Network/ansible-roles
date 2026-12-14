@@ -3,63 +3,108 @@
 #
 # Backup script for CADT, including supporting Chia services.
 #
+# - Databases are copied with `VACUUM INTO`, which reads one consistent snapshot.
+#   The previous `.backup` restarts from scratch whenever CADT writes mid-copy,
+#   so on a busy database it could run forever (wbcats dev had runs stuck for
+#   100+ days, holding ~29 GB of deleted backup files open).
+# - Every step has a timeout, overlapping runs are skipped, and nothing is
+#   uploaded or deleted unless every step succeeded.
+# - Database names are matched for any network (testneta hosts were uploading
+#   empty backups because only *mainnet* file names were matched).
+#
 
-NOW=$(date +"%m-%d-%Y_%T")
-
-echo "*"
-echo "* Starting backup at ${NOW}"
-echo "*"
-
-mkdir -p {{ backup_dir }}
-
-# Backup Chia Wallet dbs
-pushd {{ chia_root }}/wallet/db/
+set -euo pipefail
 shopt -s nullglob
-for wallet in blockchain_wallet_v2_r1_mainnet*.sqlite; do
-	echo "*"
-	echo "* Doing backup for ${wallet}"
-	echo "*"
-	nice -n 19 sqlite3 ${wallet} ".backup '{{ backup_dir }}/${wallet}.backup'"
+
+CHIA_ROOT_DIR="{{ chia_root }}"
+BACKUP_DIR="{{ backup_dir }}"
+STEP_TIMEOUT="{{ cadt_backup_step_timeout | default('2h') }}"
+METRICS_DIR="/var/lib/prometheus/node-exporter"
+METRICS_FILE="${METRICS_DIR}/cadt_backup_{{ cadt_port }}.prom"
+
+log() {
+	echo "* $(date +"%m-%d-%Y_%T") $*"
+}
+
+# Copy one SQLite database into the backup dir as <name>.backup
+snapshot() {
+	local src="$1" dest="${BACKUP_DIR}/$2.backup"
+	log "Backing up ${src}"
+	rm -f "${dest}"
+	# .timeout: wait up to 60s if CADT holds a write lock at that moment, instead of failing
+	timeout "${STEP_TIMEOUT}" nice -n 19 sqlite3 -cmd ".timeout 60000" "${src}" "VACUUM INTO '${dest}'"
+}
+
+# Skip the run if the previous one is still going. The lock file lives in the user's
+# home (not in /tmp, and not this script, which Ansible replaces with a new file) and is
+# opened read-only, so one left by a root run doesn't block the cron user.
+# Created once, world-readable whatever the caller's umask; noclobber (O_EXCL) never
+# follows a symlink, so a root run can't be tricked into creating or truncating another file.
+LOCK_FILE="/home/{{ user }}/.cadt-backups-{{ cadt_port }}.lock"
+(
+	set -C
+	umask 022
+	: >"${LOCK_FILE}"
+) 2>/dev/null || true
+exec 9<"${LOCK_FILE}"
+if ! flock -n 9; then
+	log "Previous backup is still running, skipping this run"
+	exit 1
+fi
+
+log "Starting backup"
+rm -rf "${BACKUP_DIR}"
+mkdir -p "${BACKUP_DIR}"
+
+# Chia wallet DBs
+for db in "${CHIA_ROOT_DIR}"/wallet/db/blockchain_wallet_v2_r1_*.sqlite; do
+	snapshot "${db}" "$(basename "${db}")"
 done
-popd
-shopt -u nullglob
 
-# Backup Datalayer db
-pushd {{ chia_root }}/data_layer/db/
-echo "*"
-echo "* Backing up data layer db"
-echo "*"
-nice -n 19 sqlite3 data_layer_mainnet.sqlite ".backup '{{ backup_dir }}/data_layer_mainnet.sqlite.backup'"
-popd
+# DataLayer DB
+for db in "${CHIA_ROOT_DIR}"/data_layer/db/data_layer_*.sqlite; do
+	snapshot "${db}" "$(basename "${db}")"
+done
 
-# Backup CADT db
-pushd {{ chia_root }}/cadt/v1/
-echo "*"
-echo "* Backing up CADT db"
-echo "*"
-nice -n 19 sqlite3 data.sqlite3 ".backup '{{ backup_dir }}/cadt.data.sqlite3.backup'"
-popd
+# CADT DBs: v1 keeps its old backup name, v2 is backed up when present
+cadt_dbs=0
+if [ -f "${CHIA_ROOT_DIR}/cadt/v1/data.sqlite3" ]; then
+	snapshot "${CHIA_ROOT_DIR}/cadt/v1/data.sqlite3" "cadt.data.sqlite3"
+	cadt_dbs=$((cadt_dbs + 1))
+fi
+if [ -f "${CHIA_ROOT_DIR}/cadt/v2/data.sqlite3" ]; then
+	snapshot "${CHIA_ROOT_DIR}/cadt/v2/data.sqlite3" "cadt-v2.data.sqlite3"
+	cadt_dbs=$((cadt_dbs + 1))
+fi
+if [ "${cadt_dbs}" -eq 0 ]; then
+	log "ERROR: no CADT database found under ${CHIA_ROOT_DIR}/cadt"
+	exit 1
+fi
 
-# Compress backup files
-echo "*"
-echo "* gzipping...."
-echo "*"
-nice -n 19 gzip -v {{ backup_dir }}/*.backup
+log "Compressing"
+timeout "${STEP_TIMEOUT}" nice -n 19 gzip -v "${BACKUP_DIR}"/*.backup
 
-# Copy data layer files to backup dir
-echo "*"
-echo "* Copying data layer files"
-echo "*"
-cp -rv {{ chia_root }}/data_layer/db/server_files_location_mainnet {{ backup_dir }}/
+log "Copying DataLayer server files"
+for dir in "${CHIA_ROOT_DIR}"/data_layer/db/server_files_location_*; do
+	cp -R "${dir}" "${BACKUP_DIR}/"
+done
 
-# Sync to S3
-nice -n 19 /usr/bin/aws s3 sync --no-progress {{ backup_base_dir }} s3://{{ cadt_backup_bucket }}
+log "Syncing to S3"
+timeout "${STEP_TIMEOUT}" nice -n 19 /usr/bin/aws s3 sync --no-progress "{{ backup_base_dir }}" "s3://{{ cadt_backup_bucket }}"
 
 # Remove backups now that they've been sent to S3
-rm -rf {{ backup_dir }}
+rm -rf "${BACKUP_DIR}"
 
-NOW=$(date +"%m-%d-%Y_%T")
+# Record success for node-exporter's textfile collector, when it's set up and writable
+if [ -d "${METRICS_DIR}" ] && [ -w "${METRICS_DIR}" ]; then
+	tmp="${METRICS_FILE}.$$.tmp"
+	{
+		echo "# HELP cadt_backup_last_success_timestamp Unix time of the last successful CADT backup."
+		echo "# TYPE cadt_backup_last_success_timestamp gauge"
+		echo "cadt_backup_last_success_timestamp{cadt_port=\"{{ cadt_port }}\"} $(date +%s)"
+	} >"${tmp}"
+	chmod 0644 "${tmp}"
+	mv "${tmp}" "${METRICS_FILE}"
+fi
 
-echo "*"
-echo "* Backups complete at ${NOW}"
-echo "*"
+log "Backups complete"
