@@ -38,8 +38,14 @@ snapshot() {
 # Skip the run if the previous one is still going. The lock file lives in the user's
 # home (not in /tmp, and not this script, which Ansible replaces with a new file) and is
 # opened read-only, so one left by a root run doesn't block the cron user.
+# Created once, world-readable whatever the caller's umask; noclobber (O_EXCL) never
+# follows a symlink, so a root run can't be tricked into creating or truncating another file.
 LOCK_FILE="/home/{{ user }}/.cadt-backups-{{ cadt_port }}.lock"
-[[ -e "${LOCK_FILE}" ]] || : >"${LOCK_FILE}"
+(
+	set -C
+	umask 022
+	: >"${LOCK_FILE}"
+) 2>/dev/null || true
 exec 9<"${LOCK_FILE}"
 if ! flock -n 9; then
 	log "Previous backup is still running, skipping this run"
