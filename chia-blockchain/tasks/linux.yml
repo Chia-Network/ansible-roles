@@ -355,7 +355,7 @@
   ansible.builtin.file:
     path: "{{ chia_monit_restart_state_dir }}"
     state: absent
-  when: not (chia_monit_restart_backoff | bool) and not (chia_monit_skip_restart_when_timelord_active | bool)
+  when: not (chia_monit_use_restart_script | bool)
 
 # This was the previous default; old state is not migrated because it only
 # holds restart backoff counters.

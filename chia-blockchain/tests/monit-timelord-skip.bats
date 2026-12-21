@@ -253,6 +253,19 @@ start chia.target" ]
 	[ ! -f "$STATE_DIR/timelord_skip_since" ]
 }
 
+@test "a future skip timestamp does not extend the cap" {
+	BACKOFF=true render_script
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	printf 'since=1000060\nlast=1000060\n' >"$STATE_DIR/timelord_skip_since"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_restarted
+	[[ "$output" == *"timelord skip state is in the future"* ]]
+	[ ! -f "$STATE_DIR/timelord_skip_since" ]
+}
+
 @test "a restart resets the skip window" {
 	BACKOFF=false render_script
 	run "$SCRIPT" target

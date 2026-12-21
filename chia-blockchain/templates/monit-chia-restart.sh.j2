@@ -376,6 +376,11 @@ skip_if_timelord_active() {
 		clear_skip_state
 		return 0
 	}
+	if [ "$SKIP_SINCE" -gt "$now" ] || [ "$SKIP_LAST" -gt "$now" ]; then
+		log "timelord skip state is in the future; not skipping restart"
+		clear_skip_state
+		return 0
+	fi
 	if [ "$SKIP_LAST" -gt 0 ] && [ $((now - SKIP_LAST)) -gt "$SKIP_RECOVERY_GAP" ]; then
 		SKIP_SINCE=0
 	fi
