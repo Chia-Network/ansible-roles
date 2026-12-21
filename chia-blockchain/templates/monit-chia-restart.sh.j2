@@ -348,13 +348,13 @@ plain_restart() {
 {% endif %}
 cmd_target() {
 	local now anchor
-{% if chia_monit_skip_restart_when_timelord_active | bool %}
+	{% if chia_monit_skip_restart_when_timelord_active | bool -%}
 	skip_if_timelord_active
 	if [ "$BACKOFF" -ne 1 ]; then
 		plain_restart
 		return 0
 	fi
-{% endif %}
+	{% endif -%}
 	prepare
 	now=$(date +%s)
 	anchor=$(slot_anchor target "${SERVICE_BASE}.target")
