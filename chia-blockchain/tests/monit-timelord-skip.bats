@@ -266,6 +266,36 @@ start chia.target" ]
 	[ ! -f "$STATE_DIR/timelord_skip_since" ]
 }
 
+@test "a delayed backoff restart keeps the skip window closed" {
+	BACKOFF=true render_script
+	export FAKE_PORTS_CODE=500
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_restarted
+	export FAKE_PORTS_CODE=200
+	FAKE_NOW=1000060
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000060$' "$STATE_DIR/timelord_skip_since"
+	FAKE_NOW=1000000
+	export FAKE_NOW
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"timelord skip state is in the future"* ]]
+	[[ "$output" == *"skip target"* ]]
+	grep -q '^since=1000060$' "$STATE_DIR/timelord_skip_since"
+	FAKE_NOW=1000120
+	export FAKE_NOW
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000060$' "$STATE_DIR/timelord_skip_since"
+}
+
 @test "a restart resets the skip window" {
 	BACKOFF=false render_script
 	run "$SCRIPT" target
