@@ -286,9 +286,10 @@
 - name: Manage monit restart backoff wrapper
   when:
     - add_monit_config or chia_add_hw_vdf_monit_config
-    - chia_monit_restart_backoff | bool
+    - (chia_monit_restart_backoff | bool) or (chia_monit_skip_restart_when_timelord_active | bool)
   block:
     - name: Validate monit restart backoff settings
+      when: chia_monit_restart_backoff | bool
       ansible.builtin.assert:
         that:
           - chia_monit_restart_min_seconds | string is match('^[0-9]+$')
@@ -311,6 +312,7 @@
         quiet: true
 
     - name: Ensure chia monit restart state directory exists
+      when: chia_monit_restart_backoff | bool
       become: true
       ansible.builtin.file:
         path: "{{ chia_monit_restart_state_dir }}"
@@ -333,7 +335,7 @@
   ansible.builtin.file:
     path: "{{ chia_monit_restart_script }}"
     state: absent
-  when: not (chia_monit_restart_backoff | bool)
+  when: not (chia_monit_restart_backoff | bool) and not (chia_monit_skip_restart_when_timelord_active | bool)
 
 - name: Remove chia monit restart state directory when disabled
   become: true

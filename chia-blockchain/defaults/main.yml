@@ -290,6 +290,14 @@ chia_monit_progress_restart_seconds: 480
 # Useful when chia_monit_progress_restart_seconds is raised so a dead node still restarts quickly.
 chia_monit_check_full_node_ports: false
 # Off by default so mainnet keeps the existing monit files.
+# When true, a /full_node stale-height restart is skipped if /full_node/ports
+# and /timelord both return 200: the full node is still listening and the
+# timelord is still finishing proofs. A dead node (/full_node/ports not 200)
+# or an idle/wedged timelord (/timelord not 200) still restarts chia.target.
+# Intended for testnet timelords, where a chain stall makes /full_node return
+# 500 even though the ASIC is still producing the proofs needed to recover.
+chia_monit_skip_restart_when_timelord_active: false
+# Off by default so mainnet keeps the existing monit files.
 # While a failure persists the quiet period is min, min*factor, min*factor^2,
 # ... capped at max, and monit keeps retrying at max. The counter goes back to
 # 0 when no restart has been allowed for twice the max (time based, no monit

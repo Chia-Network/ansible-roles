@@ -145,6 +145,23 @@ mounted. A refused cache directory or symlink must be moved aside by the
 operator before retry. A second successful run finds a non-stub database,
 downloads nothing, changes no files, and does not restart services.
 
+## Linux monit progress restart
+
+Monit restarts `chia.target` when chia-healthcheck `/full_node` stays non-200
+after `chia_monit_progress_restart_seconds` (default 480). That check fails
+when the peak height has not increased, including when the chain itself is
+stalled. On a timelord that is still finishing proofs, restarting the stack
+kills the in-flight VDF work.
+
+`chia_monit_skip_restart_when_timelord_active` defaults to false and leaves
+mainnet monit files unchanged. Set it true on testnet timelords to install
+`monit-chia-restart-*.sh` as the restart program. Before restarting, the
+script probes `:9950/full_node/ports` and `:9950/timelord`. If both return
+200, it logs why it skipped and exits 0. If the full node ports are down, or
+`/timelord` is not 200 because proofs have stopped, the restart still runs.
+The `/timelord` and `/full_node/ports` monit checks keep their existing
+thresholds.
+
 ## Removing a periodic connect peer
 
 `chia_periodic_connect_peers` only adds cron entries. List a peer in

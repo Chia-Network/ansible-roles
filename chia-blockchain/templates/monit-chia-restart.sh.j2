@@ -24,6 +24,17 @@ ALERT_ON_RESTART={{ 1 if chia_monit_alert_on_restart else 0 }}
 HW_RESTART="/etc/monit/monit-hw-vdf-restart-alert.sh"
 VERIFY_SECONDS={{ chia_monit_restart_verify_seconds }}
 CHIA_USER="{{ user }}"
+{% if chia_monit_skip_restart_when_timelord_active | bool %}
+# Skip a /full_node stale-height restart when the node is still listening and
+# the timelord is still finishing proofs. Dead ports or an idle/wedged
+# timelord still fall through to the restart below.
+SKIP_WHEN_TIMELORD_ACTIVE=1
+BACKOFF={{ 1 if chia_monit_restart_backoff | bool else 0 }}
+CHECK_FULL_NODE={{ 1 if 'full-node' in chia_enabled_services else 0 }}
+CHECK_TIMELORD={{ 1 if 'timelord' in chia_enabled_services else 0 }}
+HEALTHCHECK_PORT={{ chia_healthcheck_port }}
+CURL="/usr/bin/curl"
+{% endif %}
 READY=(
 	{% if 'full-node' in chia_enabled_services %}
 	"${SERVICE_BASE}-full-node.service:{{ full_node_port }}"
@@ -298,8 +309,52 @@ verify_stack() {
 		sleep 1
 	done
 }
+{% if chia_monit_skip_restart_when_timelord_active | bool %}
+healthcheck_code() {
+	local path=$1 code
+	if [ ! -x "$CURL" ]; then
+		printf '%s\n' "000"
+		return 0
+	fi
+	code=$("$CURL" -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "http://127.0.0.1:${HEALTHCHECK_PORT}${path}" 2>/dev/null) || code=000
+	[[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+	printf '%s\n' "$code"
+}
+skip_if_timelord_active() {
+	local ports_code tl_code
+	[ "$SKIP_WHEN_TIMELORD_ACTIVE" -eq 1 ] || return 0
+	[ "$CHECK_FULL_NODE" -eq 1 ] || return 0
+	[ "$CHECK_TIMELORD" -eq 1 ] || return 0
+	ports_code=$(healthcheck_code /full_node/ports)
+	if [ "$ports_code" != 200 ]; then
+		log "/full_node/ports returned HTTP ${ports_code}; not skipping restart"
+		return 0
+	fi
+	tl_code=$(healthcheck_code /timelord)
+	if [ "$tl_code" != 200 ]; then
+		log "/timelord returned HTTP ${tl_code}; not skipping restart"
+		return 0
+	fi
+	skip "skip target: /full_node progress failed but /full_node/ports and /timelord are HTTP 200; timelord is producing proofs"
+}
+plain_restart() {
+	log "restarting ${SERVICE_BASE}.target"
+	timeout 120 "$SYSTEMCTL" stop "${SERVICE_BASE}.target" || log "stop ${SERVICE_BASE}.target exited $?"
+	timeout 180 "$SYSTEMCTL" start "${SERVICE_BASE}.target" || log "start ${SERVICE_BASE}.target exited $?"
+	if [ "$ALERT_ON_RESTART" -eq 1 ]; then
+		alert_notify "chia monit restarted ${SERVICE_BASE}.target"
+	fi
+}
+{% endif %}
 cmd_target() {
 	local now anchor
+{% if chia_monit_skip_restart_when_timelord_active | bool %}
+	skip_if_timelord_active
+	if [ "$BACKOFF" -ne 1 ]; then
+		plain_restart
+		return 0
+	fi
+{% endif %}
 	prepare
 	now=$(date +%s)
 	anchor=$(slot_anchor target "${SERVICE_BASE}.target")
