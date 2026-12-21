@@ -26,8 +26,10 @@ done
 services_options=(
 	'["full-node","timelord"]'
 	'["full-node"]'
+	'["timelord"]'
 )
 backoff_options=('false' '"false"' '"no"')
+skip_options=('false' '"false"' '"no"')
 
 total=0
 matched=0
@@ -40,9 +42,9 @@ for services in "${services_options[@]}"; do
 			for healthcheck in true false; do
 				for backoff in "${backoff_options[@]}"; do
 					total=$((total + 1))
-					extra=$(printf '{"chia_enabled_services":%s,"chia_monit_check_full_node_ports":%s,"chia_monit_alert_on_restart":%s,"chia_add_healthcheck_service":%s,"chia_monit_restart_backoff":%s}' \
+					extra=$(printf '{"chia_enabled_services":%s,"chia_monit_check_full_node_ports":%s,"chia_monit_alert_on_restart":%s,"chia_add_healthcheck_service":%s,"chia_monit_restart_backoff":%s,"chia_monit_skip_restart_when_timelord_active":false}' \
 						"$services" "$ports" "$alert" "$healthcheck" "$backoff")
-					combo="services=${services} ports=${ports} alert=${alert} healthcheck=${healthcheck} backoff=${backoff}"
+					combo="services=${services} ports=${ports} alert=${alert} healthcheck=${healthcheck} backoff=${backoff} skip=false"
 					combo_failed=0
 					for name in monit_config.j2 monit_hw_vdf.j2 monit-chia-restart.sh.j2; do
 						render "${template_dir}/${name}" "${workdir}/actual-${name}" "$extra"
@@ -71,6 +73,19 @@ if [ "$failures" -ne 0 ]; then
 	printf '%d of %d combinations matched; %d template render(s) differed\n' "$matched" "$total" "$failures"
 	exit 1
 fi
+
+for skip in "${skip_options[@]}"; do
+	extra=$(printf '{"chia_enabled_services":["full-node","timelord"],"chia_monit_restart_backoff":false,"chia_monit_skip_restart_when_timelord_active":%s}' "$skip")
+	for name in monit_config.j2 monit_hw_vdf.j2 monit-chia-restart.sh.j2; do
+		render "${template_dir}/${name}" "${workdir}/actual-${name}" "$extra"
+		render "${workdir}/baseline-${name}" "${workdir}/expected-${name}" "$extra"
+		if ! cmp -s "${workdir}/expected-${name}" "${workdir}/actual-${name}"; then
+			printf 'FAIL explicit skip=%s template=%s differed from %s\n' "$skip" "$name" "$baseline_ref"
+			diff -u "${workdir}/expected-${name}" "${workdir}/actual-${name}" || true
+			exit 1
+		fi
+	done
+done
 
 for pair in "monit_config.j2 target" "monit_hw_vdf.j2 hw-vdf"; do
 	name=${pair% *}
@@ -116,14 +131,39 @@ if ! grep -Fq 'request "/timelord"' "${workdir}/skip-monit"; then
 	exit 1
 fi
 
+render "${template_dir}/monit_config.j2" "${workdir}/skip-backoff-monit" \
+	'{"chia_enabled_services":["full-node","timelord"],"chia_monit_restart_backoff":true,"chia_monit_skip_restart_when_timelord_active":true}'
+if ! grep -Fq 'restart program = "/etc/monit/monit-chia-restart-chia.sh target"' "${workdir}/skip-backoff-monit"; then
+	printf 'FAIL skip=true backoff=true monit_config.j2 is missing the restart program\n'
+	exit 1
+fi
+
+render "${template_dir}/monit_config.j2" "${workdir}/skip-timelord-only" \
+	'{"chia_enabled_services":["timelord"],"chia_monit_restart_backoff":false,"chia_monit_skip_restart_when_timelord_active":true}'
+if grep -Fq 'restart program =' "${workdir}/skip-timelord-only"; then
+	printf 'FAIL skip=true timelord-only monit_config.j2 routed through the restart script\n'
+	exit 1
+fi
+
 render "${template_dir}/monit-chia-restart.sh.j2" "${workdir}/skip-script" \
 	'{"chia_enabled_services":["full-node","timelord"],"chia_monit_restart_backoff":false,"chia_monit_skip_restart_when_timelord_active":true}'
-if ! grep -Fq 'SKIP_WHEN_TIMELORD_ACTIVE=1' "${workdir}/skip-script"; then
+if ! grep -Fq 'skip_if_timelord_active' "${workdir}/skip-script"; then
 	printf 'FAIL skip=true restart script is missing the timelord-active gate\n'
 	exit 1
 fi
 if ! grep -Fq '/full_node/ports' "${workdir}/skip-script" || ! grep -Fq '/timelord' "${workdir}/skip-script"; then
 	printf 'FAIL skip=true restart script does not probe /full_node/ports and /timelord\n'
+	exit 1
+fi
+if ! grep -Fq 'SKIP_MAX_SECONDS=3600' "${workdir}/skip-script"; then
+	printf 'FAIL skip=true restart script is missing the skip duration cap\n'
+	exit 1
+fi
+
+render "${template_dir}/monit-chia-restart.sh.j2" "${workdir}/skip-backoff-script" \
+	'{"chia_enabled_services":["full-node","timelord"],"chia_monit_restart_backoff":true,"chia_monit_skip_restart_when_timelord_active":true}'
+if ! grep -Fq 'BACKOFF=1' "${workdir}/skip-backoff-script" || ! grep -Fq 'skip_if_timelord_active' "${workdir}/skip-backoff-script"; then
+	printf 'FAIL skip=true backoff=true restart script is missing backoff or the timelord gate\n'
 	exit 1
 fi
 

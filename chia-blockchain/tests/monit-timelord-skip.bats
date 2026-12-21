@@ -114,6 +114,21 @@ assert_not_restarted() {
 	! grep -q '^start chia.target$' "$SYSTEMCTL_LOG"
 }
 
+assert_no_kill() {
+	! grep -q '^kill ' "$SYSTEMCTL_LOG"
+}
+
+advance_skip_calls() {
+	local start=$1 end=$2 t
+	for ((t = start + 60; t < end; t += 60)); do
+		FAKE_NOW=$t
+		export FAKE_NOW
+		run "$SCRIPT" target
+		[ "$status" -eq 0 ]
+		assert_not_restarted
+	done
+}
+
 @test "skip flag off still restarts when the timelord is healthy" {
 	SKIP_TIMELORD=false BACKOFF=true render_script
 	run "$SCRIPT" target
@@ -133,6 +148,7 @@ assert_not_restarted() {
 	grep -q '/full_node/ports' "$CURL_LOG"
 	grep -q '/timelord' "$CURL_LOG"
 	[ ! -f "$STATE_DIR/state" ]
+	grep -q '^since=1000000$' "$STATE_DIR/timelord_skip_since"
 }
 
 @test "dead full node ports still restart" {
@@ -177,7 +193,7 @@ assert_not_restarted() {
 	[ "$status" -eq 0 ]
 	[ "$(grep -E '^(stop|start) chia.target$' "$SYSTEMCTL_LOG")" = "stop chia.target
 start chia.target" ]
-	! grep -q '^kill ' "$SYSTEMCTL_LOG"
+	assert_no_kill
 	export FAKE_NOW=$((FAKE_NOW + 60))
 	: >"$SYSTEMCTL_LOG"
 	run "$SCRIPT" target
@@ -203,4 +219,57 @@ start chia.target" ]
 	[ "$status" -eq 0 ]
 	assert_restarted
 	grep -q '^target_restarts=1$' "$STATE_DIR/state"
+}
+
+@test "skipping continues while under the one hour cap" {
+	BACKOFF=true render_script
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000000$' "$STATE_DIR/timelord_skip_since"
+	advance_skip_calls 1000000 1003599
+	FAKE_NOW=1003599
+	export FAKE_NOW
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"skip target:"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/timelord_skip_since"
+	[ ! -f "$STATE_DIR/state" ]
+}
+
+@test "the skip cap forces a restart after one hour" {
+	BACKOFF=true render_script
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	advance_skip_calls 1000000 1003600
+	FAKE_NOW=1003600
+	export FAKE_NOW
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_restarted
+	[[ "$output" == *"max skip duration 3600s reached"* ]]
+	[ ! -f "$STATE_DIR/timelord_skip_since" ]
+}
+
+@test "a restart resets the skip window" {
+	BACKOFF=false render_script
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000000$' "$STATE_DIR/timelord_skip_since"
+	export FAKE_PORTS_CODE=500
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_restarted
+	[ ! -f "$STATE_DIR/timelord_skip_since" ]
+	export FAKE_PORTS_CODE=200
+	FAKE_NOW=$((FAKE_NOW + 120))
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000120$' "$STATE_DIR/timelord_skip_since"
 }

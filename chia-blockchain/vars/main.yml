@@ -8,8 +8,15 @@ chia_systemd_services: "{{ chia_enabled_services + (['hw-vdf'] if chia_enable_hw
 chia_disabled_services: "{{ chia_all_services | reject('in', chia_systemd_services + ['daemon']) | list }}"
 # Role-owned so inventory cannot point it at a path the stock monit.service
 # sandbox leaves read-only; a purge of the monit package may remove it, which
-# only resets the backoff counters.
+# resets the backoff counters and the timelord skip window.
 chia_monit_restart_state_dir: "/var/lib/monit/chia-monit/{{ chia_service_base }}"
+# Linux-only. The skip gate needs a local full node and timelord; otherwise
+# the flag does not change monit routing.
+chia_monit_skip_timelord_gate: "{{ (chia_monit_skip_restart_when_timelord_active | bool) and ('timelord' in chia_enabled_services) and ('full-node' in chia_enabled_services) }}"
+chia_monit_use_restart_script: "{{ (chia_monit_restart_backoff | bool) or (chia_monit_skip_timelord_gate | bool) }}"
+# If the restart script is not called for this long, the previous skip episode
+# is treated as recovered and a new skip window starts.
+chia_monit_skip_recovery_gap_seconds: "{{ (chia_monit_cycle_seconds | int) * 3 }}"
 
 # Role-owned ASIC board slots. IDs and names are fixed. The board tasks build
 # the label and wrapper paths from the current prefix and bin directory once.
