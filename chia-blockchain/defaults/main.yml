@@ -290,16 +290,31 @@ chia_monit_progress_restart_seconds: 480
 # Useful when chia_monit_progress_restart_seconds is raised so a dead node still restarts quickly.
 chia_monit_check_full_node_ports: false
 # Off by default so mainnet keeps the existing monit files.
+# Linux-only. Darwin hosts use chia-watchdog.sh.j2 instead of monit.
+# When true on a host with both full-node and timelord, a /full_node
+# stale-height restart is skipped if /full_node/ports and /timelord both
+# return 200: the full node is still listening and the timelord is still
+# finishing proofs. A dead node (/full_node/ports not 200) or an idle/wedged
+# timelord (/timelord not 200) still restarts chia.target. Skipping lasts at
+# most chia_monit_skip_restart_max_seconds. Intended for testnet timelords,
+# where a chain stall makes /full_node return 500 even though the ASIC is
+# still producing the proofs needed to recover.
+chia_monit_skip_restart_when_timelord_active: false
+# Seconds a timelord-active skip may last before monit restarts anyway.
+# 0 disables the cap. The skip window is stored separately from backoff state.
+chia_monit_skip_restart_max_seconds: 3600
+# Off by default so mainnet keeps the existing monit files.
 # While a failure persists the quiet period is min, min*factor, min*factor^2,
 # ... capped at max, and monit keeps retrying at max. The counter goes back to
 # 0 when no restart has been allowed for twice the max (time based, no monit
 # event involved). 600, 2, 3600 is 10m, 20m, 40m, then 60m.
 chia_monit_restart_backoff: false
-# With backoff on, the restart script sends the restart alert; monit's own
-# "if 1 restarts ... exec monit-notify-chia.sh" line is not rendered, because
-# monit counts skipped calls as restarts. Turning backoff off again removes the
-# script during the play, but monit is only reloaded by the restart-monit handler
-# at the end, so a restart in that window fails and monit retries next cycle.
+# With backoff or the timelord skip gate on, the restart script sends the
+# restart alert; monit's own "if 1 restarts ... exec monit-notify-chia.sh"
+# line is not rendered, because monit counts skipped calls as restarts.
+# Turning both flags off again removes the script during the play, but monit
+# is only reloaded by the restart-monit handler at the end, so a restart in
+# that window fails and monit retries next cycle.
 chia_monit_restart_script: "/etc/monit/monit-chia-restart-{{ chia_service_base }}.sh"
 chia_monit_restart_min_seconds: 600
 chia_monit_restart_backoff_factor: 2

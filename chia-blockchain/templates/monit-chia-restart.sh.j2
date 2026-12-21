@@ -24,6 +24,18 @@ ALERT_ON_RESTART={{ 1 if chia_monit_alert_on_restart else 0 }}
 HW_RESTART="/etc/monit/monit-hw-vdf-restart-alert.sh"
 VERIFY_SECONDS={{ chia_monit_restart_verify_seconds }}
 CHIA_USER="{{ user }}"
+{% if chia_monit_skip_timelord_gate | bool %}
+# Skip a /full_node stale-height restart when the node is still listening and
+# the timelord is still finishing proofs. Dead ports or an idle/wedged
+# timelord still fall through to the restart below. The skip window is capped
+# by SKIP_MAX_SECONDS (0 disables the cap) and stored apart from backoff state.
+BACKOFF={{ 1 if chia_monit_restart_backoff | bool else 0 }}
+HEALTHCHECK_PORT={{ chia_healthcheck_port }}
+CURL="/usr/bin/curl"
+SKIP_MAX_SECONDS={{ chia_monit_skip_restart_max_seconds }}
+SKIP_RECOVERY_GAP={{ chia_monit_skip_recovery_gap_seconds }}
+SKIP_STATE_FILE="${STATE_DIR}/timelord_skip_since"
+{% endif %}
 READY=(
 	{% if 'full-node' in chia_enabled_services %}
 	"${SERVICE_BASE}-full-node.service:{{ full_node_port }}"
@@ -298,14 +310,119 @@ verify_stack() {
 		sleep 1
 	done
 }
+{% if chia_monit_skip_timelord_gate | bool %}
+healthcheck_code() {
+	local path=$1 code
+	code=$("$CURL" -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "http://127.0.0.1:${HEALTHCHECK_PORT}${path}" 2>/dev/null) || code=000
+	[[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+	printf '%s\n' "$code"
+}
+stop_target() {
+	timeout 120 "$SYSTEMCTL" stop "${SERVICE_BASE}.target" || log "stop ${SERVICE_BASE}.target exited $?"
+}
+start_target() {
+	timeout 180 "$SYSTEMCTL" start "${SERVICE_BASE}.target" || log "start ${SERVICE_BASE}.target exited $?"
+}
+maybe_alert_restart() {
+	if [ "$ALERT_ON_RESTART" -eq 1 ]; then
+		alert_notify "chia monit restarted ${SERVICE_BASE}.target"
+	fi
+}
+clear_skip_state() {
+	rm -f "$SKIP_STATE_FILE"
+}
+load_skip_state() {
+	local since_line last_line
+	SKIP_SINCE=0
+	SKIP_LAST=0
+	[ -f "$SKIP_STATE_FILE" ] || return 0
+	{
+		IFS= read -r since_line || return 1
+		IFS= read -r last_line || return 1
+	} <"$SKIP_STATE_FILE"
+	[[ "$since_line" =~ ^since=[0-9]{1,10}$ ]] || return 1
+	[[ "$last_line" =~ ^last=[0-9]{1,10}$ ]] || return 1
+	SKIP_SINCE=$((10#${since_line#since=}))
+	SKIP_LAST=$((10#${last_line#last=}))
+}
+save_skip_state() {
+	local tmp
+	tmp=$(mktemp "${STATE_DIR}/timelord_skip_since.XXXXXX") || return 1
+	printf 'since=%s\nlast=%s\n' "$SKIP_SINCE" "$SKIP_LAST" >"$tmp" || return 1
+	chmod 0600 "$tmp" || return 1
+	mv -f "$tmp" "$SKIP_STATE_FILE" || return 1
+}
+skip_if_timelord_active() {
+	local ports_code tl_code now
+	ports_code=$(healthcheck_code /full_node/ports)
+	if [ "$ports_code" != 200 ]; then
+		log "/full_node/ports returned HTTP ${ports_code}; not skipping restart"
+		clear_skip_state
+		return 0
+	fi
+	tl_code=$(healthcheck_code /timelord)
+	if [ "$tl_code" != 200 ]; then
+		log "/timelord returned HTTP ${tl_code}; not skipping restart"
+		clear_skip_state
+		return 0
+	fi
+	if [ ! -d "$STATE_DIR" ] || [ -L "$STATE_DIR" ]; then
+		log "state dir ${STATE_DIR} is not a usable directory; not skipping restart"
+		return 0
+	fi
+	now=$(date +%s)
+	load_skip_state || {
+		log "timelord skip state was unusable; not skipping restart"
+		return 0
+	}
+	if [ "$SKIP_SINCE" -gt "$now" ] || [ "$SKIP_LAST" -gt "$now" ]; then
+		log "timelord skip state is in the future; not skipping restart"
+		return 0
+	fi
+	if [ "$SKIP_LAST" -gt 0 ] && [ $((now - SKIP_LAST)) -gt "$SKIP_RECOVERY_GAP" ]; then
+		SKIP_SINCE=0
+	fi
+	if [ "$SKIP_SINCE" -eq 0 ]; then
+		SKIP_SINCE=$now
+	fi
+	SKIP_LAST=$now
+	if [ "$SKIP_MAX_SECONDS" -gt 0 ] && [ $((now - SKIP_SINCE)) -ge "$SKIP_MAX_SECONDS" ]; then
+		log "skip target: max skip duration ${SKIP_MAX_SECONDS}s reached; restarting"
+		save_skip_state || log "cannot persist timelord skip state"
+		return 0
+	fi
+	if ! save_skip_state; then
+		log "cannot persist timelord skip state; not skipping restart"
+		return 0
+	fi
+	skip "skip target: /full_node progress failed but /full_node/ports and /timelord are HTTP 200; timelord is producing proofs"
+}
+plain_restart() {
+	log "restarting ${SERVICE_BASE}.target"
+	stop_target
+	start_target
+	maybe_alert_restart
+}
+{% endif %}
 cmd_target() {
 	local now anchor
+	{% if chia_monit_skip_timelord_gate | bool -%}
+	skip_if_timelord_active
+	if [ "$BACKOFF" -ne 1 ]; then
+		clear_skip_state
+		plain_restart
+		return 0
+	fi
+	{% endif -%}
 	prepare
 	now=$(date +%s)
 	anchor=$(slot_anchor target "${SERVICE_BASE}.target")
 	due_or_skip target "$anchor" "$now"
 	consume target "$now"
 	save_or_skip "could not record chia.target restart; not restarting"
+	{% if chia_monit_skip_timelord_gate | bool -%}
+	clear_skip_state
+	{% endif -%}
 	log "restarting ${SERVICE_BASE}.target (next wait $(wait_for "${restarts[target]}")s)"
 	clean_restart
 	if ! verify_stack; then

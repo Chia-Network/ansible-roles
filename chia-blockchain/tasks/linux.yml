@@ -286,9 +286,23 @@
 - name: Manage monit restart backoff wrapper
   when:
     - add_monit_config or chia_add_hw_vdf_monit_config
-    - chia_monit_restart_backoff | bool
+    - chia_monit_use_restart_script | bool
   block:
+    - name: Validate monit timelord skip settings
+      when: chia_monit_skip_timelord_gate | bool
+      ansible.builtin.assert:
+        that:
+          - chia_healthcheck_port | string is match('^[0-9]+$')
+          - chia_healthcheck_port | int >= 1
+          - chia_healthcheck_port | int <= 65535
+          - chia_monit_skip_restart_max_seconds | string is match('^[0-9]+$')
+        fail_msg: >-
+          chia_healthcheck_port must be an integer from 1 to 65535 and
+          chia_monit_skip_restart_max_seconds must be a non-negative integer.
+        quiet: true
+
     - name: Validate monit restart backoff settings
+      when: chia_monit_restart_backoff | bool
       ansible.builtin.assert:
         that:
           - chia_monit_restart_min_seconds | string is match('^[0-9]+$')
@@ -311,6 +325,7 @@
         quiet: true
 
     - name: Ensure chia monit restart state directory exists
+      when: chia_monit_use_restart_script | bool
       become: true
       ansible.builtin.file:
         path: "{{ chia_monit_restart_state_dir }}"
@@ -333,14 +348,14 @@
   ansible.builtin.file:
     path: "{{ chia_monit_restart_script }}"
     state: absent
-  when: not (chia_monit_restart_backoff | bool)
+  when: not (chia_monit_use_restart_script | bool)
 
 - name: Remove chia monit restart state directory when disabled
   become: true
   ansible.builtin.file:
     path: "{{ chia_monit_restart_state_dir }}"
     state: absent
-  when: not (chia_monit_restart_backoff | bool)
+  when: not (chia_monit_use_restart_script | bool)
 
 # This was the previous default; old state is not migrated because it only
 # holds restart backoff counters.
