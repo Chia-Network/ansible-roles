@@ -5,8 +5,9 @@
   chia_monit_restart_backoff (default false) makes monit call the gate script
   as the restart program. chia_monit_skip_timelord_gate also uses that script
   so a /full_node stale-height restart can be skipped while the full node
-  ports and timelord stay healthy. When chia_monit_use_restart_script is false
-  this file renders the same bytes as before.
+  ports and timelord stay healthy. chia_monit_skip_full_node_sync_gate uses
+  the script to skip restarts while the local full node is syncing. When
+  none of these gates is on, this file renders the same bytes as before.
 #}
 {% set progress_cycles = [
   ((chia_monit_progress_restart_seconds - chia_healthcheck_threshold_seconds) / chia_monit_cycle_seconds) | int,

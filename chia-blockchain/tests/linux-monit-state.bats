@@ -18,6 +18,23 @@ setup() {
 	[ "$wrapper_line" -lt "$legacy_line" ]
 }
 
+@test "restart validation tasks precede writing the monit config" {
+	command -v python3 >/dev/null 2>&1 || skip "python3 not found on PATH"
+	python3 -c 'import yaml' >/dev/null 2>&1 || skip "python3 yaml not found"
+	local names config_line name line
+	names=$(task_names)
+	config_line=$(printf '%s\n' "$names" | grep -n -Fx "Add custom monit config to conf.d" | cut -d: -f1)
+	[ -n "$config_line" ]
+	for name in \
+		"Validate monit timelord skip settings" \
+		"Validate monit full node sync skip settings" \
+		"Validate monit restart backoff settings"; do
+		line=$(printf '%s\n' "$names" | grep -n -Fx "$name" | cut -d: -f1)
+		[ -n "$line" ]
+		[ "$line" -lt "$config_line" ]
+	done
+}
+
 @test "state directory removal follows restart script use" {
 	command -v python3 >/dev/null 2>&1 || skip "python3 not found on PATH"
 	python3 -c 'import yaml' >/dev/null 2>&1 || skip "python3 yaml not found"

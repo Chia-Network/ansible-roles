@@ -303,18 +303,39 @@ chia_monit_skip_restart_when_timelord_active: false
 # Seconds a timelord-active skip may last before monit restarts anyway.
 # 0 disables the cap. The skip window is stored separately from backoff state.
 chia_monit_skip_restart_max_seconds: 3600
+# Off by default so mainnet and existing hosts keep the current monit files.
+# Linux-only. Requires a chia-healthcheck release that serves
+# /full_node/syncing (HTTP 200 while syncing; older releases return 404 and
+# the restart proceeds as before). When true on a host with a local full node
+# and chia_add_healthcheck_service, a restart is skipped during startup grace
+# and while /full_node/ports and /full_node/syncing are both 200. Skipping
+# lasts at most chia_monit_full_node_sync_skip_max_seconds before a restart is
+# requested; one alert is sent when that restart actually happens (it waits if
+# backoff or the timelord gate defers the restart). The restart clears the
+# sync skip window, and the episode resets when syncing ends or after the
+# recovery gap.
+chia_monit_skip_restart_when_full_node_syncing: false
+# While the full-node unit is active and started less than this many seconds
+# ago, skip the restart even if /full_node/ports is not 200 yet or sync mode
+# has not begun. An inactive unit restarts immediately. 0 disables the grace.
+chia_monit_full_node_sync_startup_grace_seconds: 600
+# Maximum seconds a full-node syncing skip may last before a restart is
+# requested. The cap alert is sent when the restart actually happens.
+# 0 disables the cap.
+chia_monit_full_node_sync_skip_max_seconds: 21600
 # Off by default so mainnet keeps the existing monit files.
 # While a failure persists the quiet period is min, min*factor, min*factor^2,
 # ... capped at max, and monit keeps retrying at max. The counter goes back to
 # 0 when no restart has been allowed for twice the max (time based, no monit
 # event involved). 600, 2, 3600 is 10m, 20m, 40m, then 60m.
 chia_monit_restart_backoff: false
-# With backoff or the timelord skip gate on, the restart script sends the
-# restart alert; monit's own "if 1 restarts ... exec monit-notify-chia.sh"
-# line is not rendered, because monit counts skipped calls as restarts.
-# Turning both flags off again removes the script during the play, but monit
-# is only reloaded by the restart-monit handler at the end, so a restart in
-# that window fails and monit retries next cycle.
+# With backoff or either skip gate (timelord or full node sync) on, the
+# restart script sends the restart alert; monit's own "if 1 restarts ...
+# exec monit-notify-chia.sh" line is not rendered, because monit counts
+# skipped calls as restarts. Turning all three flags off again removes the
+# script during the play, but monit is only reloaded by the restart-monit
+# handler at the end, so a restart in that window fails and monit retries
+# next cycle.
 chia_monit_restart_script: "/etc/monit/monit-chia-restart-{{ chia_service_base }}.sh"
 chia_monit_restart_min_seconds: 600
 chia_monit_restart_backoff_factor: 2

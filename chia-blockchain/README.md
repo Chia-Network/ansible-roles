@@ -166,6 +166,37 @@ restart proceeds. If the full node ports are down, or `/timelord` is not 200
 because proofs have stopped, the restart still runs. The `/timelord` and
 `/full_node/ports` monit checks keep their existing thresholds.
 
+`chia_monit_skip_restart_when_full_node_syncing` defaults to false and also
+leaves the existing monit files unchanged. Set it true on a Linux host with a
+local full node and the healthcheck service to skip `chia.target` restarts
+while that node is actively syncing, for example during weight-proof
+validation or catch-up after a database snapshot is restored. This requires a
+chia-healthcheck version that serves `/full_node/syncing`; older versions
+return 404 and the restart proceeds as before. While the full-node unit is
+active and started less than
+`chia_monit_full_node_sync_startup_grace_seconds` (default 600; 0 disables
+it) ago, a restart is skipped even if `/full_node/ports` is not 200 yet or
+`/full_node/syncing` is not 200 (including 404, 500 or unreachable). An
+inactive full-node unit restarts immediately, even if `/full_node/ports` and
+`/full_node/syncing` still return 200. After the grace period, when
+`/full_node/ports` and `/full_node/syncing` both return 200, the script logs
+the skip and exits 0. If `/full_node/ports` or `/full_node/syncing` is not
+200 outside the grace period, the script clears the sync skip state and the
+restart proceeds. Skipping lasts at most
+`chia_monit_full_node_sync_skip_max_seconds` (default 21600, six hours; 0
+disables the cap). When the cap is reached the script requests a restart and
+sends one alert when the restart actually happens, and the restart clears the
+sync skip window so the restarted node gets a fresh window (and the startup
+grace applies to it as usual). If backoff or
+`chia_monit_skip_restart_when_timelord_active` defers the restart after the
+sync cap is reached, the alert waits until that restart. A skipped call does
+not change backoff state. When this flag and
+`chia_monit_skip_restart_when_timelord_active` are both enabled, the timelord
+gate can defer the restart for up to its own cap
+(`chia_monit_skip_restart_max_seconds`) after the sync cap is reached, and a
+sync skip refreshes an existing timelord skip window only while it is still
+within the recovery gap, so it does not revive an expired window.
+
 ## Removing a periodic connect peer
 
 `chia_periodic_connect_peers` only adds cron entries. List a peer in
