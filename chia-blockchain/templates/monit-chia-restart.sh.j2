@@ -24,6 +24,7 @@ ALERT_ON_RESTART={{ 1 if chia_monit_alert_on_restart else 0 }}
 HW_RESTART="/etc/monit/monit-hw-vdf-restart-alert.sh"
 VERIFY_SECONDS={{ chia_monit_restart_verify_seconds }}
 CHIA_USER="{{ user }}"
+{% if chia_monit_skip_timelord_gate | bool or chia_monit_skip_full_node_sync_gate | bool %}
 {% if chia_monit_skip_timelord_gate | bool %}
 # Skip a /full_node stale-height restart when the node is still listening and
 # the timelord is still finishing proofs. Dead ports or an idle/wedged
@@ -35,6 +36,23 @@ CURL="/usr/bin/curl"
 SKIP_MAX_SECONDS={{ chia_monit_skip_restart_max_seconds }}
 SKIP_RECOVERY_GAP={{ chia_monit_skip_recovery_gap_seconds }}
 SKIP_STATE_FILE="${STATE_DIR}/timelord_skip_since"
+{% endif %}
+{% if chia_monit_skip_full_node_sync_gate | bool %}
+# Skip a restart while the local full node is actively syncing, and briefly
+# after the full node unit starts, even before its ports open or it begins
+# syncing. An inactive unit still restarts immediately. The sync skip window
+# is capped by SYNC_SKIP_MAX_SECONDS (0 disables the cap), stored apart from
+# backoff state and cleared by a restart so the next process starts fresh.
+{% if not chia_monit_skip_timelord_gate | bool %}
+BACKOFF={{ 1 if chia_monit_restart_backoff | bool else 0 }}
+HEALTHCHECK_PORT={{ chia_healthcheck_port }}
+CURL="/usr/bin/curl"
+SKIP_RECOVERY_GAP={{ chia_monit_skip_recovery_gap_seconds }}
+{% endif %}
+SYNC_SKIP_MAX_SECONDS={{ chia_monit_full_node_sync_skip_max_seconds }}
+SYNC_STARTUP_GRACE_SECONDS={{ chia_monit_full_node_sync_startup_grace_seconds }}
+SYNC_SKIP_STATE_FILE="${STATE_DIR}/full_node_sync_skip_since"
+{% endif %}
 {% endif %}
 READY=(
 	{% if 'full-node' in chia_enabled_services %}
@@ -310,7 +328,7 @@ verify_stack() {
 		sleep 1
 	done
 }
-{% if chia_monit_skip_timelord_gate | bool %}
+{% if chia_monit_skip_timelord_gate | bool or chia_monit_skip_full_node_sync_gate | bool %}
 healthcheck_code() {
 	local path=$1 code
 	code=$("$CURL" -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 5 "http://127.0.0.1:${HEALTHCHECK_PORT}${path}" 2>/dev/null) || code=000
@@ -328,6 +346,7 @@ maybe_alert_restart() {
 		alert_notify "chia monit restarted ${SERVICE_BASE}.target"
 	fi
 }
+{% if chia_monit_skip_timelord_gate | bool %}
 clear_skip_state() {
 	rm -f "$SKIP_STATE_FILE"
 }
@@ -397,6 +416,118 @@ skip_if_timelord_active() {
 	fi
 	skip "skip target: /full_node progress failed but /full_node/ports and /timelord are HTTP 200; timelord is producing proofs"
 }
+{% endif %}
+{% if chia_monit_skip_full_node_sync_gate | bool %}
+clear_sync_skip_state() {
+	rm -f "$SYNC_SKIP_STATE_FILE"
+}
+load_sync_skip_state() {
+	local since_line last_line extra_line
+	SYNC_SKIP_SINCE=0
+	SYNC_SKIP_LAST=0
+	[ -f "$SYNC_SKIP_STATE_FILE" ] || return 0
+	{
+		IFS= read -r since_line || return 1
+		IFS= read -r last_line || return 1
+		if IFS= read -r extra_line; then
+			: "$extra_line"
+			return 1
+		fi
+	} <"$SYNC_SKIP_STATE_FILE"
+	[[ "$since_line" =~ ^since=[0-9]{1,10}$ ]] || return 1
+	[[ "$last_line" =~ ^last=[0-9]{1,10}$ ]] || return 1
+	SYNC_SKIP_SINCE=$((10#${since_line#since=}))
+	SYNC_SKIP_LAST=$((10#${last_line#last=}))
+}
+save_sync_skip_state() {
+	local tmp
+	tmp=$(mktemp "${STATE_DIR}/full_node_sync_skip_since.XXXXXX") || return 1
+	printf 'since=%s\nlast=%s\n' "$SYNC_SKIP_SINCE" "$SYNC_SKIP_LAST" >"$tmp" || return 1
+	chmod 0600 "$tmp" || return 1
+	mv -f "$tmp" "$SYNC_SKIP_STATE_FILE" || return 1
+}
+{% if chia_monit_skip_timelord_gate | bool %}
+refresh_timelord_skip_last() {
+	local now
+	now=$(date +%s)
+	load_skip_state && [ "$SKIP_SINCE" -gt 0 ] && [ "$SKIP_SINCE" -le "$now" ] && [ "$SKIP_LAST" -le "$now" ] || return 0
+	[ $((now - SKIP_LAST)) -le "$SKIP_RECOVERY_GAP" ] || return 0
+	[ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] || return 0
+	SKIP_LAST=$now
+	save_skip_state || log "cannot persist timelord skip state"
+}
+{% endif %}
+full_node_starting() {
+	local unit="${SERVICE_BASE}-full-node.service" started now
+	[ "$SYNC_STARTUP_GRACE_SECONDS" -gt 0 ] || return 1
+	"$SYSTEMCTL" is-active --quiet "$unit" || return 1
+	started=$(unit_started_epoch "$unit")
+	now=$(date +%s)
+	[ "$started" -gt 0 ] && [ "$now" -ge "$started" ] && [ $((now - started)) -lt "$SYNC_STARTUP_GRACE_SECONDS" ]
+}
+skip_if_full_node_syncing() {
+	local ports_code sync_code now started
+	if ! "$SYSTEMCTL" is-active --quiet "${SERVICE_BASE}-full-node.service"; then
+		log "full node unit is not active; not skipping restart"
+		return 0
+	fi
+	if full_node_starting; then
+		clear_sync_skip_state
+		now=$(date +%s)
+		started=$(unit_started_epoch "${SERVICE_BASE}-full-node.service")
+		{% if chia_monit_skip_timelord_gate | bool -%}
+		refresh_timelord_skip_last
+		{% endif -%}
+		skip "skip target: full node unit started $((now - started))s ago; waiting ${SYNC_STARTUP_GRACE_SECONDS}s startup grace"
+	fi
+	ports_code=$(healthcheck_code /full_node/ports)
+	if [ "$ports_code" != 200 ]; then
+		log "/full_node/ports returned HTTP ${ports_code}; not skipping restart"
+		return 0
+	fi
+	sync_code=$(healthcheck_code /full_node/syncing)
+	if [ "$sync_code" != 200 ]; then
+		log "/full_node/syncing returned HTTP ${sync_code}; not skipping restart"
+		return 0
+	fi
+	if [ ! -d "$STATE_DIR" ] || [ -L "$STATE_DIR" ]; then
+		log "state dir ${STATE_DIR} is not a usable directory; not skipping restart"
+		return 0
+	fi
+	now=$(date +%s)
+	load_sync_skip_state || {
+		log "full node sync skip state was unusable; not skipping restart"
+		clear_sync_skip_state
+		return 0
+	}
+	if [ "$SYNC_SKIP_SINCE" -gt "$now" ] || [ "$SYNC_SKIP_LAST" -gt "$now" ]; then
+		log "full node sync skip state is in the future; not skipping restart"
+		clear_sync_skip_state
+		return 0
+	fi
+	if [ "$SYNC_SKIP_LAST" -gt 0 ] && [ $((now - SYNC_SKIP_LAST)) -gt "$SKIP_RECOVERY_GAP" ]; then
+		SYNC_SKIP_SINCE=0
+	fi
+	if [ "$SYNC_SKIP_SINCE" -eq 0 ]; then
+		SYNC_SKIP_SINCE=$now
+	fi
+	SYNC_SKIP_LAST=$now
+	if [ "$SYNC_SKIP_MAX_SECONDS" -gt 0 ] && [ $((now - SYNC_SKIP_SINCE)) -ge "$SYNC_SKIP_MAX_SECONDS" ]; then
+		log "skip target: max full node sync skip duration ${SYNC_SKIP_MAX_SECONDS}s reached; restarting"
+		save_sync_skip_state || log "cannot persist full node sync skip state"
+		SYNC_CAP_ALERT="chia full node has been syncing for at least ${SYNC_SKIP_MAX_SECONDS}s; restarting ${SERVICE_BASE}.target"
+		return 0
+	fi
+	if ! save_sync_skip_state; then
+		log "cannot persist full node sync skip state; not skipping restart"
+		return 0
+	fi
+	{% if chia_monit_skip_timelord_gate | bool -%}
+	refresh_timelord_skip_last
+	{% endif -%}
+	skip "skip target: /full_node is syncing; skipping restart"
+}
+{% endif %}
 plain_restart() {
 	log "restarting ${SERVICE_BASE}.target"
 	stop_target
@@ -406,10 +537,22 @@ plain_restart() {
 {% endif %}
 cmd_target() {
 	local now anchor
+	{% if chia_monit_skip_full_node_sync_gate | bool -%}
+	SYNC_CAP_ALERT=""
+	skip_if_full_node_syncing
+	{% endif -%}
 	{% if chia_monit_skip_timelord_gate | bool -%}
 	skip_if_timelord_active
+	{% endif -%}
+	{% if chia_monit_skip_timelord_gate | bool or chia_monit_skip_full_node_sync_gate | bool -%}
 	if [ "$BACKOFF" -ne 1 ]; then
+		{% if chia_monit_skip_timelord_gate | bool -%}
 		clear_skip_state
+		{% endif -%}
+		{% if chia_monit_skip_full_node_sync_gate | bool -%}
+		clear_sync_skip_state
+		if [ -n "$SYNC_CAP_ALERT" ]; then alert_notify "$SYNC_CAP_ALERT"; fi
+		{% endif -%}
 		plain_restart
 		return 0
 	fi
@@ -422,6 +565,10 @@ cmd_target() {
 	save_or_skip "could not record chia.target restart; not restarting"
 	{% if chia_monit_skip_timelord_gate | bool -%}
 	clear_skip_state
+	{% endif -%}
+	{% if chia_monit_skip_full_node_sync_gate | bool -%}
+	clear_sync_skip_state
+	if [ -n "$SYNC_CAP_ALERT" ]; then alert_notify "$SYNC_CAP_ALERT"; fi
 	{% endif -%}
 	log "restarting ${SERVICE_BASE}.target (next wait $(wait_for "${restarts[target]}")s)"
 	clean_restart
