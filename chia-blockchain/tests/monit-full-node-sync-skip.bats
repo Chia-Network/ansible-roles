@@ -630,7 +630,150 @@ start chia.target" ]
 	assert_not_restarted
 	grep -q '^since=1000000$' "$STATE_DIR/timelord_skip_since"
 	grep -q '^last=1000180$' "$STATE_DIR/timelord_skip_since"
-	[ ! -f "$STATE_DIR/full_node_sync_skip_since" ]
+	grep -q '^since=1000120$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000120$' "$STATE_DIR/full_node_sync_skip_since"
+}
+
+@test "a transient non-200 ports probe while backoff defers keeps the sync skip window" {
+	SYNC_MAX=300 BACKOFF=true render_script
+	write_state 1 1000000
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+
+	FAKE_NOW=1000060
+	export FAKE_NOW
+	export FAKE_PORTS_CODE=500
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"/full_node/ports returned HTTP 500; not skipping restart"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+
+	export FAKE_PORTS_CODE=200
+	FAKE_NOW=1000120
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"/full_node is syncing"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000120$' "$STATE_DIR/full_node_sync_skip_since"
+
+	advance_sync_skips 1000120 1000300
+	FAKE_NOW=1000300
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"max full node sync skip duration 300s reached"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000300$' "$STATE_DIR/full_node_sync_skip_since"
+}
+
+@test "a transient non-200 syncing probe while backoff defers keeps the sync skip window" {
+	SYNC_MAX=300 BACKOFF=true render_script
+	write_state 1 1000000
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+
+	FAKE_NOW=1000060
+	export FAKE_NOW
+	export FAKE_SYNCING_CODE=500
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"/full_node/syncing returned HTTP 500; not skipping restart"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+
+	export FAKE_SYNCING_CODE=200
+	FAKE_NOW=1000120
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"/full_node is syncing"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000120$' "$STATE_DIR/full_node_sync_skip_since"
+
+	advance_sync_skips 1000120 1000300
+	FAKE_NOW=1000300
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"max full node sync skip duration 300s reached"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000300$' "$STATE_DIR/full_node_sync_skip_since"
+}
+
+@test "both gates enabled keeps the sync skip window when the timelord gate defers" {
+	SYNC_MAX=300 ENABLED_SERVICES='["full-node","timelord"]' SKIP_TIMELORD=true render_script
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+
+	FAKE_NOW=1000060
+	export FAKE_NOW
+	export FAKE_SYNCING_CODE=500
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"timelord is producing proofs"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+
+	export FAKE_SYNCING_CODE=200
+	FAKE_NOW=1000120
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"/full_node is syncing"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000120$' "$STATE_DIR/full_node_sync_skip_since"
+
+	advance_sync_skips 1000120 1000300
+	FAKE_NOW=1000300
+	export FAKE_NOW
+	: >"$SYSTEMCTL_LOG"
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"max full node sync skip duration 300s reached"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000300$' "$STATE_DIR/full_node_sync_skip_since"
+}
+
+@test "an inactive full node unit while backoff defers keeps the sync skip window" {
+	BACKOFF=true render_script
+	write_state 1 1000000
+	write_sync_state 1000000 1000000
+	FAKE_NOW=1000060
+	export FAKE_NOW
+	export FULL_NODE_ACTIVE=0
+	export FAKE_PORTS_CODE=500
+	run "$SCRIPT" target
+	[ "$status" -eq 0 ]
+	assert_not_restarted
+	[[ "$output" == *"full node unit is not active; not skipping restart"* ]]
+	grep -q '^since=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	grep -q '^last=1000000$' "$STATE_DIR/full_node_sync_skip_since"
+	[ ! -s "$CURL_LOG" ]
 }
 
 @test "a sync skip leaves an expired timelord window unchanged" {

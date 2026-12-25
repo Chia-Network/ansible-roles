@@ -181,8 +181,11 @@ inactive full-node unit restarts immediately, even if `/full_node/ports` and
 `/full_node/syncing` still return 200. After the grace period, when
 `/full_node/ports` and `/full_node/syncing` both return 200, the script logs
 the skip and exits 0. If `/full_node/ports` or `/full_node/syncing` is not
-200 outside the grace period, the script clears the sync skip state and the
-restart proceeds. Skipping lasts at most
+200 outside the grace period, the restart proceeds; the sync skip state is
+cleared when the restart actually happens, so a transient non-200 probe
+while backoff or the timelord gate defers the restart does not reset the cap.
+If syncing resumes after more than the recovery gap since the last sync skip,
+the window starts over. Skipping lasts at most
 `chia_monit_full_node_sync_skip_max_seconds` (default 21600, six hours; 0
 disables the cap). When the cap is reached the script requests a restart and
 sends one alert when the restart actually happens, and the restart clears the
