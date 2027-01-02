@@ -437,6 +437,10 @@ wallet:
   db_readers: 2
 
   connect_to_unknown_peers: {{ chia_wallet_connect_to_unknown_peers }}
+{% if chia_wallet_trusted_cidrs %}
+  trusted_cidrs:
+    {{ chia_wallet_trusted_cidrs | to_nice_yaml(indent=2) | indent(4) }}
+{% endif %}
 
   initial_num_public_keys: 425
   reuse_public_key_for_change:

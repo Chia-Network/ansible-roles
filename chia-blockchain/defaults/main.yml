@@ -364,6 +364,11 @@ chia_periodic_connect_retired_peers: []
 # Set to false to limit connections to trusted nodes only (like localhost)
 chia_wallet_connect_to_unknown_peers: true
 
+# Networks (CIDR) whose full nodes the wallet trusts, so it does the fast trusted
+# sync with them, e.g. ["203.0.113.7/32"] when chia_wallet_full_node_peer_host
+# points at a remote node. Empty leaves trusted_cidrs out of the config.
+chia_wallet_trusted_cidrs: []
+
 # ---------------------------------------------------------------------------
 # Darwin (Apple Silicon) ASIC timelord. Unused on Linux.
 #
